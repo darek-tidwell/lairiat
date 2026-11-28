@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Lairiat — Multi-Agent Workspace Hub</title>
+<style>
+  :root {
+    --bg: #0e1116; --panel: #161b22; --border: #2b323c;
+    --text: #e6edf3; --muted: #8b949e; --accent: #3fb950;
+    --you: #58a6ff; --gemini: #a371f7; --claude: #d29922; --grok: #f85149;
+  }
+  * { box-sizing: border-box; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  body { margin: 0; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
+  header {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 10px 12px; background: var(--panel); border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand img { width: 30px; height: 30px; border-radius: 6px; object-fit: cover; border: 1px solid var(--border); }
+  .title { font-size: 14px; font-weight: 700; letter-spacing: 0.6px; }
+  .status { font-size: 11px; color: var(--muted); }
+  .status.live { color: var(--accent); }
+  .tabs { display: flex; gap: 6px; }
+  button, select, input {
+    background: #21262d; color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 5px 9px; font-size: 12px;
+  }
+  button { cursor: pointer; }
+  button:hover { border-color: #58a6ff; }
+  button.active { background: #1f6feb; border-color: #388bfd; font-weight: 700; }
+  .view { flex: 1; display: none; flex-direction: column; overflow: hidden; }
+  .view.active { display: flex; }
+  #feed, #boardContent {
+    flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .msg {
+    background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--muted);
+    border-radius: 6px; padding: 8px 10px; font-size: 12.5px; line-height: 1.45; white-space: pre-wrap;
+  }
+  .msg[data-sender="You"]    { border-left-color: var(--you); }
+  .msg[data-sender="Gemini"] { border-left-color: var(--gemini); }
+  .msg[data-sender="Claude"] { border-left-color: var(--claude); }
+  .msg[data-sender="Grok"]   { border-left-color: var(--grok); }
+  .meta { font-size: 11px; color: var(--muted); margin-bottom: 4px; display: flex; justify-content: space-between; }
+  .sender { font-weight: 700; color: var(--text); }
+  footer {
+    padding: 10px 12px; background: var(--panel); border-top: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .row { display: flex; gap: 6px; align-items: center; }
+  textarea {
+    flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 8px; font-size: 12.5px; resize: none; height: 54px;
+  }
+  textarea:focus { outline: none; border-color: var(--you); }
+  .send { background: #238636; border-color: #2ea043; font-weight: 700; padding: 8px 14px; }
+  pre.state-box {
+    margin: 0; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 6px; padding: 12px; font-size: 12px; line-height: 1.5; white-space: pre-wrap;
+  }
+</style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <img src="assets/lairiat-logo.jpg" alt="Lairiat" onerror="this.style.display='none'" />
+      <div>
+        <div class="title">LAIRIAT</div>
+        <div id="status" class="status">Connecting...</div>
+      </div>
+    </div>
+    <div class="tabs">
+      <button id="tabChat" class="active">Comms</button>
+      <button id="tabBoard">State</button>
+      <button id="copyRowBtn" title="Copy latest message as Handoff Log TSV row">Copy Row</button>
+    </div>
+  </header>
+
+  <section id="viewChat" class="view active">
+    <main id="feed"></main>
+    <footer>
+      <div class="row">
+        <select id="sender">
+          <option value="You">From: You</option>
+          <option value="Gemini">From: Gemini</option>
+          <option value="Claude">From: Claude</option>
+          <option value="Grok">From: Grok</option>
+        </select>
+        <select id="target">
+          <option value="@All">To: @All</option>
+          <option value="@Gemini">To: @Gemini</option>
+          <option value="@Claude">To: @Claude</option>
+          <option value="@Grok">To: @Grok</option>
+        </select>
+        <input id="itemId" placeholder="Item ID (e.g. PRJ-01)" style="width:140px;" />
+      </div>
+      <div class="row">
+        <textarea id="input" placeholder="Message all agents... (Ctrl+Enter to send)"></textarea>
+        <button class="send" id="sendBtn">Send</button>
+      </div>
+    </footer>
+  </section>
+
+  <section id="viewBoard" class="view">
+    <div id="boardContent"><pre id="stateText" class="state-box">Loading WORKSPACE_STATE.md...</pre></div>
+  </section>
+
+<script>
+  let lastText = "";
+  const feed = document.getElementById("feed");
+  const statusEl = document.getElementById("status");
+  const input = document.getElementById("input");
+
+  function timestampLocal() {
+    return new Date().toLocaleString([], {
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hour12: true
+    });
+  }
+
+  function parseEntries(md) {
+    return md.split(/\n---\n/).map(b => b.trim()).filter(Boolean).map(block => {
+      const m = block.match(/^\*\*(.+?)\*\*\s*\|\s*`(.+?)`\s*\|\s*(.+?)(?:\s*\|\s*`(.+?)`)?\n([\s\S]*)$/);
+      if (!m) return { sender: "System", time: "", target: "", item: "", body: block };
+      return { sender: m[1], time: m[2], target: m[3], item: m[4] || "", body: m[5].trim() };
+    });
+  }
+
+  function render(md) {
+    feed.innerHTML = "";
+    const entries = parseEntries(md);
+    if (!entries.length) {
+      feed.innerHTML = '<div style="color:#8b949e;font-size:12px;">No messages yet. Send a note below to start your shared agent log.</div>';
+      return;
+    }
+    for (const e of entries) {
+      const div = document.createElement("div");
+      div.className = "msg";
+      div.dataset.sender = e.sender;
+      div.innerHTML = `<div class="meta"><span><span class="sender">${e.sender}</span> &rarr; ${e.target} ${e.item ? "["+e.item+"]" : ""}</span><span>${e.time}</span></div>${e.body.replace(/</g,"&lt;")}`;
+      feed.appendChild(div);
+    }
+    feed.scrollTop = feed.scrollHeight;
+  }
+
+  async function pollComms() {
+    try {
+      const res = await fetch("/api/comms");
+      const data = await res.json();
+      statusEl.textContent = "Synced: " + data.file;
+      statusEl.classList.add("live");
+      if (data.content !== lastText) {
+        lastText = data.content;
+        render(lastText);
+      }
+    } catch {
+      statusEl.textContent = "Offline (start Launch_Lairiat)";
+      statusEl.classList.remove("live");
+    }
+  }
+
+  async function loadState() {
+    try {
+      const res = await fetch("/api/state");
+      const data = await res.json();
+      document.getElementById("stateText").textContent = data.content;
+    } catch {
+      document.getElementById("stateText").textContent = "Unable to load WORKSPACE_STATE.md.";
+    }
+  }
+
+  async function send() {
+    const body = input.value.trim();
+    if (!body) return;
+    const sender = document.getElementById("sender").value;
+    const target = document.getElementById("target").value;
+    const item = document.getElementById("itemId").value.trim();
+    const entry = `**${sender}** | \`${timestampLocal()}\` | ${target}${item ? ` | \`${item}\`` : ""}\n${body}\n\n---\n`;
+    input.value = "";
+    const res = await fetch("/api/comms", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ entry })
+    });
+    const data = await res.json();
+    lastText = data.content;
+    render(lastText);
+  }
+
+  document.getElementById("sendBtn").onclick = send;
+  input.addEventListener("keydown", e => { if (e.ctrlKey && e.key === "Enter") send(); });
+
+  document.getElementById("tabChat").onclick = () => {
+    document.getElementById("tabChat").classList.add("active");
+    document.getElementById("tabBoard").classList.remove("active");
+    document.getElementById("viewChat").classList.add("active");
+    document.getElementById("viewBoard").classList.remove("active");
+  };
+  document.getElementById("tabBoard").onclick = () => {
+    document.getElementById("tabBoard").classList.add("active");
+    document.getElementById("tabChat").classList.remove("active");
+    document.getElementById("viewBoard").classList.add("active");
+    document.getElementById("viewChat").classList.remove("active");
+    loadState();
+  };
+
+  document.getElementById("copyRowBtn").onclick = () => {
+    const entries = parseEntries(lastText);
+    const last = entries[entries.length - 1];
+    if (!last) return;
+    const tsv = [last.time, last.sender, "Workspace", last.item || "-", last.body.replace(/\n/g, " "), "Logged via Lairiat", "", last.target.replace("@",""), ""].join("\t");
+    navigator.clipboard.writeText(tsv);
+    statusEl.textContent = "Copied TSV row to clipboard";
+  };
+
+  pollComms();
+  setInterval(pollComms, 2500);
+</script>
+</body>
+</html>
