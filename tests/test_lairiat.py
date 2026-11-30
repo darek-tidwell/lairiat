@@ -31,6 +31,7 @@ class TestLairiatCrossPlatform(unittest.TestCase):
             "docs/change_log.md",
             "docs/Agent_Comms.md",
             "docs/GITHUB_PUBLISH_GUIDE.md",
+            "assets/lairiat-logo.jpg",
         ]
         for rel in required:
             self.assertTrue((ROOT / rel).exists(), f"Missing required file: {rel}")

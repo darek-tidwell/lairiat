@@ -13,8 +13,10 @@ from urllib.parse import urlparse
 
 PORT = int(os.environ.get("LAIRIAT_PORT", "8765"))
 BASE_DIR = Path(__file__).resolve().parent
-COMMS_FILE = BASE_DIR / "docs" / "Agent_Comms.md"
-if not COMMS_FILE.exists():
+_ENV_COMMS = os.environ.get("LAIRIAT_COMMS_FILE")
+_ENV_STATE = os.environ.get("LAIRIAT_STATE_FILE")
+COMMS_FILE = Path(_ENV_COMMS) if _ENV_COMMS else BASE_DIR / "docs" / "Agent_Comms.md"
+if not _ENV_COMMS and not COMMS_FILE.exists():
     # Fallback to root Agent_Comms.md if placed directly in Current_Projects
     root_comms = BASE_DIR / "Agent_Comms.md"
     if root_comms.exists():
@@ -24,6 +26,8 @@ if not COMMS_FILE.exists():
         COMMS_FILE.write_text("", encoding="utf-8")
 
 def find_workspace_state():
+    if _ENV_STATE and Path(_ENV_STATE).exists():
+        return Path(_ENV_STATE)
     for candidate in [BASE_DIR / "WORKSPACE_STATE.md", BASE_DIR / "docs" / "WORKSPACE_STATE.md"]:
         if candidate.exists():
             return candidate

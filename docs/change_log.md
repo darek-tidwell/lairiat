@@ -4,6 +4,10 @@
 ---
 
 ## Entries (Newest First)
+- **v1.0.3 | Assets & QA | Logo Bundled | Added `assets/lairiat-logo.jpg` directly into release bundle**
+  - Bundled `assets/lairiat-logo.jpg` into the `assets/` folder so `README.md` and `Lairiat_Hub.html` display the logo out of the box.
+  - Updated `tests/test_lairiat.py` to verify `assets/lairiat-logo.jpg` is present in every release.
+
 - **v1.0.2 | Release | Docs & Packaging | Finalized cross-platform documentation and verified release bundle**
   - Updated `README.md` with Mac/Windows setup instructions, `Publish_to_GitHub_Mac_Linux.command`, and `tests/test_lairiat.py` verification steps.
   - Updated `docs/GITHUB_PUBLISH_GUIDE.md` with macOS/Linux one-click publish instructions.
