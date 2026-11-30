@@ -9,19 +9,23 @@
     --bg: #0e1116; --panel: #161b22; --border: #2b323c;
     --text: #e6edf3; --muted: #8b949e; --accent: #3fb950;
     --you: #58a6ff; --gemini: #a371f7; --claude: #d29922; --grok: #f85149;
+    --warn: #d29922; --stale: #f85149;
   }
   * { box-sizing: border-box; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   body { margin: 0; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
   header {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding: 10px 12px; background: var(--panel); border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
   }
-  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
   .brand img { width: 30px; height: 30px; border-radius: 6px; object-fit: cover; border: 1px solid var(--border); }
   .title { font-size: 14px; font-weight: 700; letter-spacing: 0.6px; }
   .status { font-size: 11px; color: var(--muted); }
-  .status.live { color: var(--accent); }
-  .tabs { display: flex; gap: 6px; }
+  .status.live, #freshness.fresh { color: var(--accent); }
+  #freshness.stale { color: var(--stale); font-weight: 700; }
+  #freshness.warn { color: var(--warn); font-weight: 700; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
   button, select, input {
     background: #21262d; color: var(--text); border: 1px solid var(--border);
     border-radius: 6px; padding: 5px 9px; font-size: 12px;
@@ -31,34 +35,59 @@
   button.active { background: #1f6feb; border-color: #388bfd; font-weight: 700; }
   .view { flex: 1; display: none; flex-direction: column; overflow: hidden; }
   .view.active { display: flex; }
+  .filters {
+    display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
+    padding: 8px 12px; border-bottom: 1px solid var(--border); background: #12171e;
+  }
+  .check { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
+  .check input { accent-color: var(--accent); }
+  #unreadCount { color: var(--accent); font-weight: 700; }
   #feed, #boardContent {
     flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px;
   }
   .msg {
     background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--muted);
     border-radius: 6px; padding: 8px 10px; font-size: 12.5px; line-height: 1.45; white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
+  .msg.unread { background: #1a2330; box-shadow: inset 0 0 0 1px rgba(63, 185, 80, 0.35); }
+  .msg[data-sender="Darek"]  { border-left-color: var(--you); }
   .msg[data-sender="You"]    { border-left-color: var(--you); }
   .msg[data-sender="Gemini"] { border-left-color: var(--gemini); }
   .msg[data-sender="Claude"] { border-left-color: var(--claude); }
   .msg[data-sender="Grok"]   { border-left-color: var(--grok); }
-  .meta { font-size: 11px; color: var(--muted); margin-bottom: 4px; display: flex; justify-content: space-between; }
+  .meta { font-size: 11px; color: var(--muted); margin-bottom: 4px; display: flex; justify-content: space-between; gap: 8px; }
   .sender { font-weight: 700; color: var(--text); }
+  .pill {
+    display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 999px;
+    background: #238636; color: white; font-size: 10px; font-weight: 700; letter-spacing: 0.3px;
+  }
+  .older {
+    color: var(--muted); font-size: 12px; white-space: pre-wrap; border: 1px dashed var(--border);
+    border-radius: 6px; padding: 8px; background: #12171e;
+  }
+  .empty { color: var(--muted); font-size: 12px; }
   footer {
     padding: 10px 12px; background: var(--panel); border-top: 1px solid var(--border);
     display: flex; flex-direction: column; gap: 8px;
   }
-  .row { display: flex; gap: 6px; align-items: center; }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   textarea {
-    flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    flex: 1; min-width: 160px; background: var(--bg); color: var(--text); border: 1px solid var(--border);
     border-radius: 6px; padding: 8px; font-size: 12.5px; resize: none; height: 54px;
   }
-  textarea:focus { outline: none; border-color: var(--you); }
+  textarea:focus, select:focus, input:focus { outline: none; border-color: var(--you); }
   .send { background: #238636; border-color: #2ea043; font-weight: 700; padding: 8px 14px; }
   pre.state-box {
     margin: 0; background: var(--panel); border: 1px solid var(--border);
     border-radius: 6px; padding: 12px; font-size: 12px; line-height: 1.5; white-space: pre-wrap;
   }
+  .banner {
+    border-radius: 6px; padding: 8px 10px; font-size: 12px; border: 1px solid var(--border);
+  }
+  .banner.stale { background: #3d1f1f; border-color: var(--stale); color: #ffdcd7; }
+  .banner.fresh { background: #12261a; border-color: #2ea043; color: #aff5c3; }
+  .banner.warn { background: #2e2612; border-color: var(--warn); color: #ffe7b3; }
 </style>
 </head>
 <body>
@@ -68,6 +97,7 @@
       <div>
         <div class="title">LAIRIAT</div>
         <div id="status" class="status">Connecting...</div>
+        <div id="freshness" class="status" title="WORKSPACE_STATE.md freshness">State: …</div>
       </div>
     </div>
     <div class="tabs">
@@ -78,118 +108,430 @@
   </header>
 
   <section id="viewChat" class="view active">
+    <div class="filters">
+      <select id="filterAuthor" title="Filter by author">
+        <option value="">All authors</option>
+        <option value="Darek">Darek</option>
+        <option value="Grok">Grok</option>
+        <option value="Claude">Claude</option>
+        <option value="Gemini">Gemini</option>
+      </select>
+      <label class="check" title="Show only messages newer than your last visit">
+        <input type="checkbox" id="filterUnread" />
+        Unread <span id="unreadCount"></span>
+      </label>
+      <button type="button" id="markReadBtn" title="Clear unread through the newest message">Mark read</button>
+      <button type="button" id="rawBtn" title="Show the raw Agent_Comms markdown">Raw</button>
+    </div>
     <main id="feed"></main>
     <footer>
       <div class="row">
         <select id="sender">
-          <option value="You">From: You</option>
-          <option value="Gemini">From: Gemini</option>
-          <option value="Claude">From: Claude</option>
+          <option value="Darek">From: Darek</option>
           <option value="Grok">From: Grok</option>
+          <option value="Claude">From: Claude</option>
+          <option value="Gemini">From: Gemini</option>
         </select>
         <select id="target">
-          <option value="@All">To: @All</option>
-          <option value="@Gemini">To: @Gemini</option>
-          <option value="@Claude">To: @Claude</option>
-          <option value="@Grok">To: @Grok</option>
+          <option value="All">To: All</option>
+          <option value="Darek">To: Darek</option>
+          <option value="Grok">To: Grok</option>
+          <option value="Claude">To: Claude</option>
+          <option value="Gemini">To: Gemini</option>
         </select>
-        <input id="itemId" placeholder="Item ID (e.g. PRJ-01)" style="width:140px;" />
+        <input id="itemId" placeholder="Item ID (optional)" style="width:140px;" />
       </div>
       <div class="row">
-        <textarea id="input" placeholder="Message all agents... (Ctrl+Enter to send)"></textarea>
+        <textarea id="input" placeholder="Message the other agents... (Ctrl+Enter to send)"></textarea>
         <button class="send" id="sendBtn">Send</button>
       </div>
     </footer>
   </section>
 
   <section id="viewBoard" class="view">
-    <div id="boardContent"><pre id="stateText" class="state-box">Loading WORKSPACE_STATE.md...</pre></div>
+    <div id="boardContent">
+      <div id="stateBanner" class="banner warn">Checking WORKSPACE_STATE.md…</div>
+      <pre id="stateText" class="state-box">Loading WORKSPACE_STATE.md...</pre>
+    </div>
   </section>
 
 <script>
-  let lastText = "";
+  const VISIT_KEY = "lairiat.comms.lastVisit";
+  const SENDER_KEY = "lairiat.comms.author";
+  const FILTER_KEY = "lairiat.comms.filterAuthor";
+  const KNOWN_AUTHORS = ["Darek", "Grok", "Claude", "Gemini"];
+
   const feed = document.getElementById("feed");
   const statusEl = document.getElementById("status");
+  const freshnessEl = document.getElementById("freshness");
   const input = document.getElementById("input");
+  const filterAuthorEl = document.getElementById("filterAuthor");
+  const filterUnreadEl = document.getElementById("filterUnread");
+  const unreadCountEl = document.getElementById("unreadCount");
+  const tabChat = document.getElementById("tabChat");
 
-  function timestampLocal() {
-    return new Date().toLocaleString([], {
-      year: "numeric", month: "2-digit", day: "2-digit",
-      hour: "2-digit", minute: "2-digit", hour12: true
+  let currentEntries = [];
+  let rawText = "";
+  let unparsed = "";
+  let rawMode = false;
+  let authorOptionsKey = "";
+  let sending = false;
+  let stickToBottom = true;
+
+  function nowCentralStamp() {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/Chicago",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23"
+    }).formatToParts(new Date());
+    const get = (type) => parts.find((part) => part.type === type).value;
+    let hour = get("hour");
+    if (hour === "24") hour = "00";
+    return get("year") + "-" + get("month") + "-" + get("day") + " " + hour + ":" + get("minute");
+  }
+
+  let lastVisit = localStorage.getItem(VISIT_KEY);
+  if (!lastVisit) {
+    lastVisit = nowCentralStamp();
+    localStorage.setItem(VISIT_KEY, lastVisit);
+  }
+
+  const savedSender = localStorage.getItem(SENDER_KEY);
+  if (savedSender && KNOWN_AUTHORS.includes(savedSender)) {
+    document.getElementById("sender").value = savedSender;
+  }
+  const savedFilter = localStorage.getItem(FILTER_KEY);
+  if (savedFilter) filterAuthorEl.value = savedFilter;
+
+  function isUnread(entry) {
+    return Boolean(entry && entry.time && entry.time > lastVisit);
+  }
+
+  function newestStamp() {
+    let stamp = nowCentralStamp();
+    for (const entry of currentEntries) {
+      if (entry.time && entry.time > stamp) stamp = entry.time;
+    }
+    return stamp;
+  }
+
+  function markRead() {
+    lastVisit = newestStamp();
+    localStorage.setItem(VISIT_KEY, lastVisit);
+    render();
+  }
+
+  function escapeText(value) {
+    return String(value == null ? "" : value);
+  }
+
+  function splitNote(note) {
+    const text = (note || "").trim();
+    const match = text.match(/^to[:\s]+@?([A-Za-z][A-Za-z0-9_.-]*)\s*(?:[;|]\s*(.*))?$/i);
+    if (!match) return { to: null, note: text };
+    return { to: match[1], note: (match[2] || "").trim() };
+  }
+
+  function parseStructured(md) {
+    const lines = String(md || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+    const header = /^\*\*\[(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?:\s*([A-Za-z]{1,5}))?\]\s+(.+?)\s*:\*\*\s*(.*)$/;
+    const entries = [];
+    let index = 0;
+    while (index < lines.length) {
+      const match = lines[index].match(header);
+      if (!match) {
+        index += 1;
+        continue;
+      }
+      const start = index;
+      index += 1;
+      while (index < lines.length && !header.test(lines[index])) index += 1;
+      let end = index;
+      while (end > start + 1 && lines[end - 1].trim() === "") end -= 1;
+      let author = match[4].trim();
+      let note = "";
+      const noteMatch = author.match(/^(.*?)(?:\s*\(([^)]*)\))\s*$/);
+      if (noteMatch) {
+        author = noteMatch[1].trim();
+        note = noteMatch[2].trim();
+      }
+      const addressed = splitNote(note);
+      const first = match[5] || "";
+      const rest = lines.slice(start + 1, end);
+      const parts = [];
+      if (first) parts.push(first);
+      parts.push.apply(parts, rest);
+      entries.push({
+        time: match[1] + " " + match[2],
+        tz: (match[3] || "CT").toUpperCase(),
+        author: author,
+        to: addressed.to,
+        note: addressed.note,
+        text: parts.join("\n").trim(),
+        raw: lines.slice(start, end).join("\n")
+      });
+    }
+    return entries;
+  }
+
+  function parseLegacy(md) {
+    return String(md || "").split(/\n---\n/).map((block) => block.trim()).filter(Boolean).map((block) => {
+      const match = block.match(/^\*\*(.+?)\*\*\s*\|\s*`(.+?)`\s*\|\s*(.+?)(?:\s*\|\s*`(.+?)`)?\n([\s\S]*)$/);
+      if (!match) return null;
+      return {
+        time: "",
+        displayTime: match[2],
+        tz: "",
+        author: match[1],
+        to: String(match[3] || "").replace(/^@/, ""),
+        note: match[4] || "",
+        text: match[5].replace(/\n+---\s*$/g, "").trim(),
+        raw: block,
+        legacy: true
+      };
+    }).filter(Boolean);
+  }
+
+  function unreadTotal() {
+    return currentEntries.filter(isUnread).length;
+  }
+
+  function visibleEntries() {
+    const author = filterAuthorEl.value;
+    return currentEntries.filter((entry) => {
+      if (author && entry.author !== author) return false;
+      if (filterUnreadEl.checked && !isUnread(entry)) return false;
+      return true;
     });
   }
 
-  function parseEntries(md) {
-    return md.split(/\n---\n/).map(b => b.trim()).filter(Boolean).map(block => {
-      const m = block.match(/^\*\*(.+?)\*\*\s*\|\s*`(.+?)`\s*\|\s*(.+?)(?:\s*\|\s*`(.+?)`)?\n([\s\S]*)$/);
-      if (!m) return { sender: "System", time: "", target: "", item: "", body: block };
-      return { sender: m[1], time: m[2], target: m[3], item: m[4] || "", body: m[5].trim() };
-    });
+  function syncAuthorFilter() {
+    const current = filterAuthorEl.value;
+    const seen = KNOWN_AUTHORS.slice();
+    for (const entry of currentEntries) {
+      if (entry.author && !seen.includes(entry.author)) seen.push(entry.author);
+    }
+    const key = seen.join("|");
+    if (key === authorOptionsKey) return;
+    authorOptionsKey = key;
+    filterAuthorEl.innerHTML = "";
+    const all = document.createElement("option");
+    all.value = "";
+    all.textContent = "All authors";
+    filterAuthorEl.appendChild(all);
+    for (const name of seen) {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = name;
+      filterAuthorEl.appendChild(option);
+    }
+    filterAuthorEl.value = seen.includes(current) || current === "" ? current : "";
   }
 
-  function render(md) {
+  function render() {
+    const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48;
+    const count = unreadTotal();
+    tabChat.textContent = count ? "Comms (" + count + ")" : "Comms";
+    unreadCountEl.textContent = count ? "(" + count + ")" : "";
     feed.innerHTML = "";
-    const entries = parseEntries(md);
-    if (!entries.length) {
-      feed.innerHTML = '<div style="color:#8b949e;font-size:12px;">No messages yet. Send a note below to start your shared agent log.</div>';
+    if (rawMode) {
+      const pre = document.createElement("pre");
+      pre.className = "state-box";
+      pre.textContent = rawText || "Agent_Comms is empty.";
+      feed.appendChild(pre);
       return;
     }
-    for (const e of entries) {
+    syncAuthorFilter();
+    const entries = visibleEntries();
+    if (unparsed) {
+      const older = document.createElement("div");
+      older.className = "older";
+      older.textContent = unparsed;
+      feed.appendChild(older);
+    }
+    if (!entries.length && !unparsed) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = currentEntries.length
+        ? "No messages match this filter."
+        : "No messages yet. Send a note below to start the shared agent log.";
+      feed.appendChild(empty);
+    }
+    for (const entry of entries) {
       const div = document.createElement("div");
-      div.className = "msg";
-      div.dataset.sender = e.sender;
-      div.innerHTML = `<div class="meta"><span><span class="sender">${e.sender}</span> &rarr; ${e.target} ${e.item ? "["+e.item+"]" : ""}</span><span>${e.time}</span></div>${e.body.replace(/</g,"&lt;")}`;
+      div.className = "msg" + (isUnread(entry) ? " unread" : "");
+      div.dataset.sender = entry.author || "System";
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      const who = document.createElement("span");
+      const sender = document.createElement("span");
+      sender.className = "sender";
+      sender.textContent = entry.author || "System";
+      who.appendChild(sender);
+      who.appendChild(document.createTextNode(" → " + (entry.to || "All")));
+      if (entry.note) who.appendChild(document.createTextNode(" [" + entry.note + "]"));
+      if (isUnread(entry)) {
+        const pill = document.createElement("span");
+        pill.className = "pill";
+        pill.textContent = "NEW";
+        who.appendChild(pill);
+      }
+      const when = document.createElement("span");
+      when.textContent = entry.displayTime || (entry.time ? (entry.time + (entry.tz ? " " + entry.tz : "")) : (entry.legacy ? "earlier log" : ""));
+      meta.appendChild(who);
+      meta.appendChild(when);
+      const body = document.createElement("div");
+      body.textContent = escapeText(entry.text);
+      div.appendChild(meta);
+      div.appendChild(body);
       feed.appendChild(div);
     }
-    feed.scrollTop = feed.scrollHeight;
+    if (stickToBottom || nearBottom) feed.scrollTop = feed.scrollHeight;
   }
+
+  feed.addEventListener("scroll", () => {
+    stickToBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48;
+  });
 
   async function pollComms() {
     try {
-      const res = await fetch("/api/comms");
+      const res = await fetch("/api/comms?since=&author=&to=");
       const data = await res.json();
-      statusEl.textContent = "Synced: " + data.file;
+      statusEl.textContent = "Synced: " + (data.file || "Agent_Comms.md");
       statusEl.classList.add("live");
-      if (data.content !== lastText) {
-        lastText = data.content;
-        render(lastText);
+      rawText = data.content || "";
+      if (Array.isArray(data.entries)) {
+        const legacy = parseLegacy(data.unparsed || "");
+        currentEntries = legacy.concat(data.entries);
+        if (legacy.length) {
+          const leftovers = String(data.unparsed || "").split(/\n---\n/).map((block) => block.trim()).filter(Boolean).filter((block) => {
+            return !/^\*\*.+?\*\*\s*\|\s*`/.test(block);
+          });
+          unparsed = leftovers.join("\n\n");
+        } else {
+          unparsed = data.unparsed || "";
+        }
+      } else {
+        currentEntries = parseStructured(rawText);
+        unparsed = "";
       }
-    } catch {
+      render();
+    } catch (err) {
       statusEl.textContent = "Offline (start Launch_Lairiat)";
       statusEl.classList.remove("live");
     }
+  }
+
+  function formatAge(seconds) {
+    if (seconds == null || seconds < 60) return "just now";
+    if (seconds < 3600) return Math.floor(seconds / 60) + "m ago";
+    const hours = Math.floor(seconds / 3600);
+    if (hours < 48) {
+      const minutes = Math.floor((seconds % 3600) / 60);
+      return hours + "h " + minutes + "m ago";
+    }
+    return Math.floor(hours / 24) + "d ago";
+  }
+
+  function applyFreshness(data) {
+    const banner = document.getElementById("stateBanner");
+    freshnessEl.className = "status";
+    banner.className = "banner";
+    if (!data || data.found === false) {
+      freshnessEl.classList.add("stale");
+      freshnessEl.textContent = "State file missing";
+      banner.classList.add("stale");
+      banner.textContent = "WORKSPACE_STATE.md was not found. The hourly loop cannot see the ledger until Drive syncs it.";
+      return;
+    }
+    if (data.stale === true) {
+      const age = formatAge(data.age_seconds);
+      freshnessEl.classList.add("warn");
+      freshnessEl.textContent = "State stale · " + age;
+      freshnessEl.title = data.updated ? "Updated " + data.updated : "Updated header is older than 2 hours";
+      banner.classList.add("warn");
+      banner.textContent = "State is stale (" + age + "). The Updated header is older than 2 hours.";
+      return;
+    }
+    if (data.stale === false) {
+      const age = formatAge(data.age_seconds);
+      freshnessEl.classList.add("fresh");
+      freshnessEl.textContent = "State fresh · " + age;
+      freshnessEl.title = data.updated ? "Updated " + data.updated : "Updated within 2 hours";
+      banner.classList.add("fresh");
+      banner.textContent = "State is fresh (" + age + ").";
+      return;
+    }
+    freshnessEl.textContent = "State updated time unknown";
+    banner.classList.add("warn");
+    banner.textContent = "No Updated header was found in WORKSPACE_STATE.md.";
   }
 
   async function loadState() {
     try {
       const res = await fetch("/api/state");
       const data = await res.json();
-      document.getElementById("stateText").textContent = data.content;
-    } catch {
+      document.getElementById("stateText").textContent = data.content || "";
+      applyFreshness(data);
+    } catch (err) {
       document.getElementById("stateText").textContent = "Unable to load WORKSPACE_STATE.md.";
+      applyFreshness({ found: false });
     }
   }
 
   async function send() {
     const body = input.value.trim();
-    if (!body) return;
-    const sender = document.getElementById("sender").value;
-    const target = document.getElementById("target").value;
-    const item = document.getElementById("itemId").value.trim();
-    const entry = `**${sender}** | \`${timestampLocal()}\` | ${target}${item ? ` | \`${item}\`` : ""}\n${body}\n\n---\n`;
-    input.value = "";
-    const res = await fetch("/api/comms", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ entry })
-    });
-    const data = await res.json();
-    lastText = data.content;
-    render(lastText);
+    if (!body || sending) return;
+    const author = document.getElementById("sender").value;
+    const to = document.getElementById("target").value;
+    const note = document.getElementById("itemId").value.trim();
+    sending = true;
+    try {
+      const res = await fetch("/api/comms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ author: author, to: to, note: note, text: body })
+      });
+      const data = await res.json();
+      if (!res.ok || data.ok === false) {
+        statusEl.textContent = data.error || "Send failed";
+        statusEl.classList.remove("live");
+        return;
+      }
+      input.value = "";
+      localStorage.setItem(SENDER_KEY, author);
+      stickToBottom = true;
+      await pollComms();
+    } catch (err) {
+      statusEl.textContent = "Offline (start Launch_Lairiat)";
+      statusEl.classList.remove("live");
+    } finally {
+      sending = false;
+    }
   }
 
   document.getElementById("sendBtn").onclick = send;
-  input.addEventListener("keydown", e => { if (e.ctrlKey && e.key === "Enter") send(); });
+  input.addEventListener("keydown", (event) => {
+    if (event.ctrlKey && event.key === "Enter") send();
+  });
+  document.getElementById("sender").addEventListener("change", (event) => {
+    localStorage.setItem(SENDER_KEY, event.target.value);
+  });
+  filterAuthorEl.addEventListener("change", () => {
+    localStorage.setItem(FILTER_KEY, filterAuthorEl.value);
+    render();
+  });
+  filterUnreadEl.addEventListener("change", render);
+  document.getElementById("markReadBtn").onclick = markRead;
+  document.getElementById("rawBtn").onclick = () => {
+    rawMode = !rawMode;
+    document.getElementById("rawBtn").classList.toggle("active", rawMode);
+    render();
+  };
 
   document.getElementById("tabChat").onclick = () => {
     document.getElementById("tabChat").classList.add("active");
@@ -206,16 +548,31 @@
   };
 
   document.getElementById("copyRowBtn").onclick = () => {
-    const entries = parseEntries(lastText);
-    const last = entries[entries.length - 1];
+    const last = currentEntries[currentEntries.length - 1];
     if (!last) return;
-    const tsv = [last.time, last.sender, "Workspace", last.item || "-", last.body.replace(/\n/g, " "), "Logged via Lairiat", "", last.target.replace("@",""), ""].join("\t");
-    navigator.clipboard.writeText(tsv);
-    statusEl.textContent = "Copied TSV row to clipboard";
+    const tsv = [
+      last.time || "",
+      last.author || "",
+      "Workspace",
+      last.note || "-",
+      String(last.text || "").replace(/\n/g, " "),
+      "Logged via Lairiat",
+      "",
+      last.to || "All",
+      ""
+    ].join("\t");
+    const done = () => { statusEl.textContent = "Copied TSV row to clipboard"; };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(tsv).then(done, done);
+    } else {
+      done();
+    }
   };
 
   pollComms();
+  loadState();
   setInterval(pollComms, 2500);
+  setInterval(loadState, 30000);
 </script>
 </body>
 </html>
