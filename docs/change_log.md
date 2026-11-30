@@ -4,6 +4,13 @@
 ---
 
 ## Entries (Newest First)
+- **v1.1.0 | Comms | Hourly loop | Structured Agent_Comms, health, and hub filters**
+  - `GET /api/comms` with no query is still the raw `{file, content}` body. `since`, `author`, or `to` returns entries of the form `**[YYYY-MM-DD HH:MM CT] Author (optional note):** text`.
+  - `POST /api/comms` still appends a raw `entry`. `author` plus `text` (optional `to` and `note`) makes the server write the Central-time header.
+  - `GET /api/health` reports comms and state paths, existence, sizes, and last-modified times. `GET /api/state` adds freshness (`stale` when `**Updated:**` is older than 2 hours).
+  - The hub lists comms with an author filter and an unread flag since the last visit, a Darek / Grok / Claude / Gemini compose box, and a state freshness badge.
+  - Added `docs/PROTOCOL.md` for the hourly loop (Gemini replies on Handoff_Log with For = Grok, draft-only sends, Grok about :46, Claude about :30). A task code in a message or doc for Darek is followed by a short plain description in parentheses, e.g. `CPN-04 (short task title)`. Tests: `python -m pytest` (openpyxl checks skip when that package is absent).
+
 - **v1.0.3 | Assets & QA | Logo Bundled | Added `assets/lairiat-logo.jpg` directly into release bundle**
   - Bundled `assets/lairiat-logo.jpg` into the `assets/` folder so `README.md` and `Lairiat_Hub.html` display the logo out of the box.
   - Updated `tests/test_lairiat.py` to verify `assets/lairiat-logo.jpg` is present in every release.

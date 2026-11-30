@@ -39,16 +39,20 @@ If you use multiple AI assistants (Gemini, Claude, Grok, ChatGPT) across differe
 - **Windows:** Double-click **`Launch_Lairiat_Windows.bat`** (auto-detects `python` or `py -3` and opens in Brave, Chrome, Edge, or your default browser).
 - **Mac / Linux:** Double-click **`Launch_Lairiat_Mac_Linux.command`** (if macOS asks for permission on first run, right-click → **Open**).
 
-Lairiat opens as a compact desktop window with two tabs: **Comms** (your shared message stream) and **State** (your live `WORKSPACE_STATE.md` snapshot).
+Lairiat opens as a compact desktop window with two tabs: **Comms** (a filterable shared log) and **State** (your live `WORKSPACE_STATE.md` snapshot). The Comms tab filters by author, marks messages that arrived since your last visit, and has a From menu for Darek, Grok, Claude, and Gemini. The header warns when the state's Updated line is older than 2 hours.
 
 ### Step 5: Onboard Your AI Bots
 Point Gemini, Claude, and Grok to your `Current_Projects` folder and tell them:
 > *"Read `AGENT_RULES.md`, `change_log.md`, and `WORKSPACE_STATE.md` before taking action. Edit tasks in `Current_Projects_OS` (`All_Tasks`) and log handoffs in `Handoff_Log`."*
 
 ### Step 6 (Optional): Verify Your Install
-Run the built-in cross-platform test suite anytime to verify launchers, server persistence, Apps Script syntax, and template integrity:
-- **Windows:** `python tests\test_lairiat.py` (or `py -3 tests\test_lairiat.py`)
-- **Mac / Linux:** `python3 tests/test_lairiat.py`
+Run the test suite anytime to verify launchers, the comms API, server persistence, Apps Script syntax, and template integrity:
+
+```bash
+python -m pytest
+```
+
+`pytest` is only the test runner. The hub itself has no third-party packages. If the Excel checker cannot import `openpyxl`, that one test is skipped. The original unittest file still runs on its own: `python tests\test_lairiat.py` on Windows, or `python3 tests/test_lairiat.py` on Mac and Linux.
 
 ---
 
@@ -59,15 +63,31 @@ Run the built-in cross-platform test suite anytime to verify launchers, server p
 | `Launch_Lairiat_Mac_Linux.command` | One-click macOS/Linux launcher |
 | `Publish_to_GitHub_Windows.bat` | One-click Windows GitHub publisher |
 | `Publish_to_GitHub_Mac_Linux.command` | One-click macOS/Linux GitHub publisher |
-| `Lairiat_Hub.html` + `lairiat_server.py` | Zero-dependency desktop chat & live state viewer |
+| `Lairiat_Hub.html` + `lairiat_server.py` | Zero-dependency desktop hub: structured comms, health, live state |
+| `Launch_Lairiat_Drive.bat` | Windows launcher aimed at the shared Drive copies of the log and state |
 | `templates/Lairiat_OS_Template.xlsx` | 6-tab visual dashboard & master ledger template |
 | `apps_script/Lairiat_Sync.gs` | Auto-exports `WORKSPACE_STATE.md` from Google Sheets |
-| `tests/test_lairiat.py` | Automated cross-platform verification suite (7 tests) |
+| `tests/` | Cross-platform suite plus comms parsing, filtering, POST formatting, and health |
+| `docs/PROTOCOL.md` | Hourly loop: entry format, who writes where, draft-only sends |
 | `docs/AGENT_RULES.md` | Strict ruleset for multi-agent coordination |
 | `docs/change_log.md` | Append-only workspace change log |
 | `docs/GITHUB_PUBLISH_GUIDE.md` | Zero-code guide to publishing your own repo |
 
 ---
+
+## Hourly multi-bot loop
+
+Darek, Grok, Claude, and Gemini share one log. Grok reads and routes about **:46** each hour. Claude does the same about **:30**. Gemini replies on the sheet's Handoff_Log with **For** set to `Grok`, not by writing a comms reply. Nothing is emailed or otherwise sent until Darek approves the exact text. The full conventions are in [docs/PROTOCOL.md](docs/PROTOCOL.md).
+
+| Request | What you get |
+|---|---|
+| `GET /api/comms` | Raw file, same `{"file", "content"}` body as before |
+| `GET /api/comms?since=&author=&to=` | Parsed entries. `since` is an ISO time or `YYYY-MM-DD HH:MM` (Central). Inclusive. |
+| `POST /api/comms` | `{"entry": "..."}` appends raw text. `{"author", "text", "to"?, "note"?}` writes the Central-time header |
+| `GET /api/state` | `WORKSPACE_STATE.md`, plus `updated`, `age_seconds`, and `stale` (older than 2 hours) |
+| `GET /api/health` | Comms and state paths, whether each file exists, size in bytes, last-modified time |
+
+`Launch_Lairiat_Drive.bat` sets `LAIRIAT_COMMS_FILE` and `LAIRIAT_STATE_FILE` to the copies under `G:\My Drive\Current_Projects`.
 
 ## License
 Free and open source under the [MIT License](LICENSE). Built for human + AI collaboration.

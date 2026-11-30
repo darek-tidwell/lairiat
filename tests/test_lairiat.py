@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 Automated Cross-Platform Test Suite for Lairiat (macOS & Windows)
-Run with: python3 tests/test_lairiat.py (Mac/Linux) or python tests\test_lairiat.py (Windows)
+Run with: python -m pytest
+      or: python3 tests/test_lairiat.py (Mac/Linux) or python tests\\test_lairiat.py (Windows)
 """
 import json
 import os
@@ -28,6 +29,7 @@ class TestLairiatCrossPlatform(unittest.TestCase):
             "apps_script/Lairiat_Sync.gs",
             "templates/Lairiat_OS_Template.xlsx",
             "docs/AGENT_RULES.md",
+            "docs/PROTOCOL.md",
             "docs/change_log.md",
             "docs/Agent_Comms.md",
             "docs/GITHUB_PUBLISH_GUIDE.md",
