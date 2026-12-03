@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -26,6 +27,9 @@ class TestLairiatCrossPlatform(unittest.TestCase):
             "Publish_to_GitHub_Windows.bat",
             "Publish_to_GitHub_Mac_Linux.command",
             "apps_script/Lairiat_Sync.gs",
+            "apps_script/Lairiat_Mobile.gs",
+            "docs/COMMS_FORMAT.md",
+            "docs/MOBILE_SETUP.md",
             "templates/Lairiat_OS_Template.xlsx",
             "docs/AGENT_RULES.md",
             "docs/change_log.md",
@@ -102,6 +106,21 @@ class TestLairiatCrossPlatform(unittest.TestCase):
                 self.assertTrue(res_data.get("ok"))
                 self.assertIn("Cross-platform check", res_data.get("content", ""))
 
+            # 2b. Change-only polling: same etag -> unchanged, no content re-sent
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/comms", timeout=2) as r:
+                first = json.loads(r.read().decode("utf-8"))
+            self.assertTrue(first.get("etag"))
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/comms?etag={first['etag']}", timeout=2) as r:
+                again = json.loads(r.read().decode("utf-8"))
+            self.assertTrue(again.get("unchanged"))
+            self.assertNotIn("content", again)
+
+            # 2c. Empty entries are rejected
+            bad = urllib.request.Request(f"http://127.0.0.1:{port}/api/comms", data=json.dumps({"entry": "  "}).encode("utf-8"),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            with self.assertRaises(urllib.error.HTTPError):
+                urllib.request.urlopen(bad, timeout=2)
+
             # 3. GET /api/state
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state", timeout=2) as r:
                 state_data = json.loads(r.read().decode("utf-8"))
@@ -131,6 +150,46 @@ class TestLairiatCrossPlatform(unittest.TestCase):
         self.assertEqual(wb.sheetnames, expected_sheets)
         self.assertEqual(wb["Board"]["B1"].value, "All Projects")
         self.assertTrue(str(wb["Index"]["C2"].value).startswith("=COUNTIFS"))
+
+    def test_08_mobile_apps_script(self):
+        gs = (ROOT / "apps_script" / "Lairiat_Mobile.gs").read_text(encoding="utf-8")
+        for fn in ["function doGet", "function getComms", "function appendComms", "function getState", "LockService"]:
+            self.assertIn(fn, gs)
+        self.assertIn("createHtmlOutputFromFile('Lairiat_Hub')", gs)
+        self.assertEqual(gs.count("{"), gs.count("}"), "Unbalanced curly braces in Lairiat_Mobile.gs")
+
+    def test_09_hub_parser_reads_shared_format(self):
+        """Runs the hub's own parser (needs Node.js; skipped without it)."""
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        html = (ROOT / "Lairiat_Hub.html").read_text(encoding="utf-8")
+        src = html[html.index("var LairiatComms"):html.index("/* ===== END PARSER")]
+        sample = (
+            "### [2026-11-30 06:12 CT] CEO Bot (Grok) -> Claude, Gemini\n**Lairiat is live.** Body\n"
+            "**[2026-11-30 06:14 CT] Gemini (relayed by Grok):** Confirmed.\n\n"
+            "**[2026-11-30 17:55 CT] CEO Bot (Grok) -> Claude, all agents: Decisions** rest\n"
+            "**You** | `11/30/2026, 11:28 PM` | @Grok\nlegacy\n\n---\n"
+        )
+        js = src + """
+const m = LairiatComms.parse(SAMPLE);
+const e = LairiatComms.format({time:'2026-12-02 23:10', sender:'Darek', targets:'Claude', item:'lai-02',
+  body:'hi\\n### [2026-01-01 10:00 CT] fake'});
+const r = LairiatComms.parse(SAMPLE + e);
+const last = r[r.length-1];
+console.log(JSON.stringify({n:m.length, fams:m.map(x=>x.family), t0:m[0].targets, s2:m[2].sender,
+  last:[last.sender,last.targets,last.item,r.length], escaped: last.body.indexOf('> ###') >= 0}));
+""".replace("SAMPLE", json.dumps(sample), 1).replace("SAMPLE", json.dumps(sample))
+        out = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=20)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        res = json.loads(out.stdout.strip().splitlines()[-1])
+        self.assertEqual(res["n"], 4)
+        self.assertEqual(res["fams"], ["grok", "gemini", "grok", "darek"])
+        self.assertEqual(res["t0"], "Claude, Gemini")
+        self.assertEqual(res["s2"], "CEO Bot (Grok)")
+        self.assertEqual(res["last"], ["Darek", "Claude", "LAI-02", 5])
+        self.assertTrue(res["escaped"], "a header-looking body line must be quoted")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1,221 +1,398 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<base target="_top">
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Lairiat — Multi-Agent Workspace Hub</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="Lairiat" />
+<meta name="theme-color" content="#0e1116" />
+<title>Lairiat</title>
 <style>
   :root {
-    --bg: #0e1116; --panel: #161b22; --border: #2b323c;
-    --text: #e6edf3; --muted: #8b949e; --accent: #3fb950;
-    --you: #58a6ff; --gemini: #a371f7; --claude: #d29922; --grok: #f85149;
+    --bg:#0e1116; --panel:#161b22; --panel2:#1c222b; --border:#2b323c;
+    --text:#e6edf3; --muted:#8b949e; --accent:#3fb950; --warn:#f0883e;
+    --darek:#58a6ff; --gemini:#a371f7; --claude:#d29922; --grok:#f85149; --other:#3fb9a5;
+    --safe-b: env(safe-area-inset-bottom, 0px); --safe-t: env(safe-area-inset-top, 0px);
   }
-  * { box-sizing: border-box; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-  body { margin: 0; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
-  header {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 10px 12px; background: var(--panel); border-bottom: 1px solid var(--border);
-  }
-  .brand { display: flex; align-items: center; gap: 10px; }
-  .brand img { width: 30px; height: 30px; border-radius: 6px; object-fit: cover; border: 1px solid var(--border); }
-  .title { font-size: 14px; font-weight: 700; letter-spacing: 0.6px; }
-  .status { font-size: 11px; color: var(--muted); }
-  .status.live { color: var(--accent); }
-  .tabs { display: flex; gap: 6px; }
-  button, select, input {
-    background: #21262d; color: var(--text); border: 1px solid var(--border);
-    border-radius: 6px; padding: 5px 9px; font-size: 12px;
-  }
-  button { cursor: pointer; }
-  button:hover { border-color: #58a6ff; }
-  button.active { background: #1f6feb; border-color: #388bfd; font-weight: 700; }
-  .view { flex: 1; display: none; flex-direction: column; overflow: hidden; }
-  .view.active { display: flex; }
-  #feed, #boardContent {
-    flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px;
-  }
-  .msg {
-    background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--muted);
-    border-radius: 6px; padding: 8px 10px; font-size: 12.5px; line-height: 1.45; white-space: pre-wrap;
-  }
-  .msg[data-sender="You"]    { border-left-color: var(--you); }
-  .msg[data-sender="Gemini"] { border-left-color: var(--gemini); }
-  .msg[data-sender="Claude"] { border-left-color: var(--claude); }
-  .msg[data-sender="Grok"]   { border-left-color: var(--grok); }
-  .meta { font-size: 11px; color: var(--muted); margin-bottom: 4px; display: flex; justify-content: space-between; }
-  .sender { font-weight: 700; color: var(--text); }
-  footer {
-    padding: 10px 12px; background: var(--panel); border-top: 1px solid var(--border);
-    display: flex; flex-direction: column; gap: 8px;
-  }
-  .row { display: flex; gap: 6px; align-items: center; }
-  textarea {
-    flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--border);
-    border-radius: 6px; padding: 8px; font-size: 12.5px; resize: none; height: 54px;
-  }
-  textarea:focus { outline: none; border-color: var(--you); }
-  .send { background: #238636; border-color: #2ea043; font-weight: 700; padding: 8px 14px; }
-  pre.state-box {
-    margin: 0; background: var(--panel); border: 1px solid var(--border);
-    border-radius: 6px; padding: 12px; font-size: 12px; line-height: 1.5; white-space: pre-wrap;
-  }
+  * { box-sizing:border-box; }
+  html, body { height:100%; }
+  body { margin:0; background:var(--bg); color:var(--text);
+    font:14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display:flex; flex-direction:column; -webkit-text-size-adjust:100%; }
+  code, pre, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  header { display:flex; align-items:center; justify-content:space-between; gap:8px;
+    padding:calc(8px + var(--safe-t)) 12px 8px; background:var(--panel); border-bottom:1px solid var(--border); }
+  .brand { display:flex; align-items:center; gap:10px; min-width:0; }
+  .brand img { width:28px; height:28px; border-radius:6px; object-fit:cover; }
+  .title { font-weight:700; letter-spacing:.8px; font-size:14px; }
+  .status { font-size:11px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .status.live { color:var(--accent); } .status.err { color:var(--warn); }
+  .tabs { display:flex; gap:6px; }
+  button, select, input, textarea { font:inherit; color:var(--text); background:#21262d;
+    border:1px solid var(--border); border-radius:8px; }
+  button { cursor:pointer; padding:7px 12px; min-height:36px; }
+  button.active { background:#1f6feb; border-color:#388bfd; font-weight:700; }
+  .view { flex:1; display:none; flex-direction:column; min-height:0; }
+  .view.active { display:flex; }
+  .chips { display:flex; gap:6px; padding:8px 12px; overflow-x:auto; border-bottom:1px solid var(--border);
+    background:var(--bg); scrollbar-width:none; }
+  .chips::-webkit-scrollbar { display:none; }
+  .chip { flex:0 0 auto; font-size:12px; padding:5px 11px; min-height:30px; border-radius:999px; }
+  .chip.on { background:#1f6feb; border-color:#388bfd; }
+  .chips input { flex:1 0 120px; min-width:120px; font-size:13px; padding:5px 10px; border-radius:999px; }
+  #feed, #stateBox { flex:1; overflow-y:auto; padding:10px 12px; -webkit-overflow-scrolling:touch; }
+  .day { text-align:center; font-size:11px; color:var(--muted); margin:10px 0 6px; }
+  .msg { background:var(--panel); border:1px solid var(--border); border-left:4px solid var(--other);
+    border-radius:8px; padding:8px 10px; margin-bottom:8px; overflow-wrap:anywhere; }
+  .msg.darek { border-left-color:var(--darek); } .msg.gemini { border-left-color:var(--gemini); }
+  .msg.claude { border-left-color:var(--claude); } .msg.grok { border-left-color:var(--grok); }
+  .msg.system { border-left-color:var(--muted); opacity:.85; }
+  .meta { display:flex; justify-content:space-between; gap:8px; font-size:11.5px; color:var(--muted); margin-bottom:4px; }
+  .sender { font-weight:700; color:var(--text); }
+  .item { color:var(--claude); }
+  .body p { margin:0 0 6px; } .body p:last-child { margin-bottom:0; }
+  .body ul { margin:2px 0 6px; padding-left:18px; } .body li { margin:2px 0; }
+  .body code { background:#0b0f14; padding:1px 4px; border-radius:4px; font-size:12px; }
+  .body a { color:var(--darek); }
+  .body h4 { margin:0 0 6px; font-size:14px; }
+  .body blockquote { margin:0 0 6px; padding-left:8px; border-left:2px solid var(--border); color:var(--muted); }
+  .more { display:block; margin:0 auto 10px; font-size:12px; }
+  footer { padding:8px 12px calc(8px + var(--safe-b)); background:var(--panel); border-top:1px solid var(--border);
+    display:flex; flex-direction:column; gap:6px; }
+  .row { display:flex; gap:6px; align-items:center; }
+  .row select, .row input { min-height:36px; padding:4px 8px; font-size:13px; }
+  .row select { flex:1; min-width:0; } #itemId { width:96px; flex:0 0 auto; }
+  textarea { flex:1; padding:8px; resize:none; height:58px; font-size:16px; } /* 16px stops iOS zoom */
+  .send { background:#238636; border-color:#2ea043; font-weight:700; align-self:stretch; }
+  details { background:var(--panel); border:1px solid var(--border); border-radius:8px; margin-bottom:8px; }
+  details > summary { padding:10px 12px; cursor:pointer; font-weight:600; list-style:none; display:flex; justify-content:space-between; gap:8px; }
+  details > summary::-webkit-details-marker { display:none; }
+  details .inner { padding:0 12px 10px; }
+  details details { background:var(--panel2); }
+  .badge { font-size:11px; padding:1px 7px; border-radius:999px; background:#21262d; color:var(--muted); white-space:nowrap; }
+  .badge.over { background:#4d1d12; color:#ffb4a1; }
+  .stamp { font-size:11.5px; color:var(--muted); margin:0 0 10px; }
+  .task { font-size:13px; margin:6px 0; padding-left:8px; border-left:2px solid var(--border); }
+  .task.over { border-left-color:var(--warn); }
+  .empty { color:var(--muted); font-size:13px; padding:20px 4px; text-align:center; }
+  @media (min-width: 900px) { #feed, #stateBox, .chips, footer { padding-left:max(12px, calc(50% - 420px)); padding-right:max(12px, calc(50% - 420px)); } }
 </style>
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <img src="assets/lairiat-logo.jpg" alt="Lairiat" onerror="this.style.display='none'" />
-      <div>
-        <div class="title">LAIRIAT</div>
-        <div id="status" class="status">Connecting...</div>
-      </div>
+<header>
+  <div class="brand">
+    <img src="assets/lairiat-logo.jpg" alt="" onerror="this.style.display='none'" />
+    <div style="min-width:0">
+      <div class="title">LAIRIAT</div>
+      <div id="status" class="status">Connecting…</div>
     </div>
-    <div class="tabs">
-      <button id="tabChat" class="active">Comms</button>
-      <button id="tabBoard">State</button>
-      <button id="copyRowBtn" title="Copy latest message as Handoff Log TSV row">Copy Row</button>
+  </div>
+  <div class="tabs">
+    <button id="tabComms" class="active">Comms</button>
+    <button id="tabState">State</button>
+  </div>
+</header>
+
+<section id="viewComms" class="view active">
+  <div class="chips" id="chips">
+    <button class="chip on" data-f="all">All</button>
+    <button class="chip" data-f="me">To Darek</button>
+    <button class="chip" data-f="claude">Claude</button>
+    <button class="chip" data-f="grok">Grok</button>
+    <button class="chip" data-f="gemini">Gemini</button>
+    <button class="chip" data-f="other">Other bots</button>
+    <input id="search" type="search" placeholder="Search / LAI-, GW-…" />
+  </div>
+  <main id="feed"><div class="empty">Loading Agent_comms.md…</div></main>
+  <footer>
+    <div class="row">
+      <select id="from" aria-label="From">
+        <option>Darek</option><option>Claude</option><option>Gemini</option><option>Grok</option>
+      </select>
+      <select id="to" aria-label="To">
+        <option value="All">→ All</option>
+        <option value="Claude">→ Claude</option>
+        <option value="Grok (CEO bot)">→ Grok (CEO bot)</option>
+        <option value="Gemini">→ Gemini</option>
+        <option value="AG">→ AG (Antigravity)</option>
+        <option value="Claude, Grok">→ Claude + Grok</option>
+        <option value="Darek">→ Darek</option>
+      </select>
+      <input id="itemId" placeholder="LAI-02" aria-label="Item ID" autocapitalize="characters" />
     </div>
-  </header>
+    <div class="row">
+      <textarea id="input" placeholder="Message… (Ctrl+Enter to send)"></textarea>
+      <button class="send" id="sendBtn">Send</button>
+    </div>
+  </footer>
+</section>
 
-  <section id="viewChat" class="view active">
-    <main id="feed"></main>
-    <footer>
-      <div class="row">
-        <select id="sender">
-          <option value="You">From: You</option>
-          <option value="Gemini">From: Gemini</option>
-          <option value="Claude">From: Claude</option>
-          <option value="Grok">From: Grok</option>
-        </select>
-        <select id="target">
-          <option value="@All">To: @All</option>
-          <option value="@Gemini">To: @Gemini</option>
-          <option value="@Claude">To: @Claude</option>
-          <option value="@Grok">To: @Grok</option>
-        </select>
-        <input id="itemId" placeholder="Item ID (e.g. PRJ-01)" style="width:140px;" />
-      </div>
-      <div class="row">
-        <textarea id="input" placeholder="Message all agents... (Ctrl+Enter to send)"></textarea>
-        <button class="send" id="sendBtn">Send</button>
-      </div>
-    </footer>
-  </section>
-
-  <section id="viewBoard" class="view">
-    <div id="boardContent"><pre id="stateText" class="state-box">Loading WORKSPACE_STATE.md...</pre></div>
-  </section>
+<section id="viewState" class="view">
+  <div id="stateBox"><div class="empty">Loading WORKSPACE_STATE.md…</div></div>
+</section>
 
 <script>
-  let lastText = "";
-  const feed = document.getElementById("feed");
-  const statusEl = document.getElementById("status");
-  const input = document.getElementById("input");
+/* ===== LAIRIAT COMMS PARSER (shared; see docs/COMMS_FORMAT.md) ===== */
+var LairiatComms = (function () {
+  var TS = '(\\d{4}-\\d{2}-\\d{2}\\s+\\d{1,2}:\\d{2})\\s*([A-Za-z]{2,4})?';
+  var H_BLOCK  = new RegExp('^#{2,4}\\s*\\[' + TS + '\\]\\s*(.+?)\\s*$');
+  var H_INLINE = new RegExp('^\\*\\*\\[' + TS + '\\]\\s*(.+?):\\*\\*\\s*(.*)$');
+  var H_INLINE2 = new RegExp('^\\*\\*\\[' + TS + '\\]\\s*([^:]+?):\\s+(.*?)\\*\\*\\s*(.*)$'); /* **[ts] Who -> X: Title** rest */
+  var H_LEGACY = /^\*\*(.+?)\*\*\s*\|\s*`(.+?)`\s*\|\s*(.+?)(?:\s*\|\s*`(.+?)`)?\s*$/;
 
-  function timestampLocal() {
-    return new Date().toLocaleString([], {
-      year: "numeric", month: "2-digit", day: "2-digit",
-      hour: "2-digit", minute: "2-digit", hour12: true
-    });
+  function splitWho(s) {
+    var item = '';
+    var m = s.match(/^(.*?)\s*\[([A-Z]{1,5}-\d{1,3}[^\]]*)\]\s*$/);
+    if (m) { s = m[1]; item = m[2]; }
+    var parts = /->|→/.test(s) ? s.split(/\s*(?:->|→)\s*/) : s.split(/\s+to\s+(?=[A-Z@])/);
+    return { sender: parts[0].trim(), targets: parts.slice(1).join(', ').trim(), item: item };
   }
 
-  function parseEntries(md) {
-    return md.split(/\n---\n/).map(b => b.trim()).filter(Boolean).map(block => {
-      const m = block.match(/^\*\*(.+?)\*\*\s*\|\s*`(.+?)`\s*\|\s*(.+?)(?:\s*\|\s*`(.+?)`)?\n([\s\S]*)$/);
-      if (!m) return { sender: "System", time: "", target: "", item: "", body: block };
-      return { sender: m[1], time: m[2], target: m[3], item: m[4] || "", body: m[5].trim() };
-    });
+  function family(sender) {
+    var s = (sender || '').toLowerCase();
+    var base = s.split(' (')[0];
+    if (/^(darek|you)\b/.test(s)) return 'darek';
+    if (base.indexOf('gemini') >= 0 || base === 'ag') return 'gemini';
+    if (base.indexOf('claude') >= 0) return 'claude';
+    if (s.indexOf('grok') >= 0) return 'grok';
+    if (s === 'system' || s === '') return 'system';
+    return 'other';
   }
 
-  function render(md) {
-    feed.innerHTML = "";
-    const entries = parseEntries(md);
-    if (!entries.length) {
-      feed.innerHTML = '<div style="color:#8b949e;font-size:12px;">No messages yet. Send a note below to start your shared agent log.</div>';
-      return;
-    }
-    for (const e of entries) {
-      const div = document.createElement("div");
-      div.className = "msg";
-      div.dataset.sender = e.sender;
-      div.innerHTML = `<div class="meta"><span><span class="sender">${e.sender}</span> &rarr; ${e.target} ${e.item ? "["+e.item+"]" : ""}</span><span>${e.time}</span></div>${e.body.replace(/</g,"&lt;")}`;
-      feed.appendChild(div);
-    }
-    feed.scrollTop = feed.scrollHeight;
-  }
-
-  async function pollComms() {
-    try {
-      const res = await fetch("/api/comms");
-      const data = await res.json();
-      statusEl.textContent = "Synced: " + data.file;
-      statusEl.classList.add("live");
-      if (data.content !== lastText) {
-        lastText = data.content;
-        render(lastText);
+  function parse(md) {
+    var lines = String(md || '').replace(/\r\n?/g, '\n').split('\n');
+    var out = [], cur = null;
+    function push() { if (cur) { cur.body = cur.bodyLines.join('\n').replace(/^\s+|\s+$/g, ''); delete cur.bodyLines; if (cur.body || cur.sender !== 'System') out.push(cur); } }
+    for (var i = 0; i < lines.length; i++) {
+      var ln = lines[i], m, w;
+      if ((m = ln.match(H_BLOCK))) {
+        push(); w = splitWho(m[3]);
+        cur = { time: m[1], tz: m[2] || '', sender: w.sender, targets: w.targets, item: w.item, bodyLines: [] };
+      } else if ((m = ln.match(H_INLINE))) {
+        push(); w = splitWho(m[3]);
+        cur = { time: m[1], tz: m[2] || '', sender: w.sender, targets: w.targets, item: w.item, bodyLines: m[4] ? [m[4]] : [] };
+      } else if ((m = ln.match(H_INLINE2))) {
+        push(); w = splitWho(m[3]);
+        cur = { time: m[1], tz: m[2] || '', sender: w.sender, targets: w.targets, item: w.item,
+                bodyLines: ['**' + m[4] + '**' + (m[5] ? ' ' + m[5] : '')] };
+      } else if ((m = ln.match(H_LEGACY))) {
+        push();
+        cur = { time: m[2], tz: '', sender: m[1], targets: m[3].replace(/@/g, ''), item: m[4] || '', bodyLines: [] };
+      } else if (/^\s*-{3,}\s*$/.test(ln)) {
+        /* separator: skip */
+      } else {
+        if (!cur) cur = { time: '', tz: '', sender: 'System', targets: '', item: '', bodyLines: [] };
+        cur.bodyLines.push(ln);
       }
-    } catch {
-      statusEl.textContent = "Offline (start Launch_Lairiat)";
-      statusEl.classList.remove("live");
     }
+    push();
+    for (var k = 0; k < out.length; k++) { out[k].family = family(out[k].sender); out[k].idx = k; }
+    return out;
   }
 
-  async function loadState() {
-    try {
-      const res = await fetch("/api/state");
-      const data = await res.json();
-      document.getElementById("stateText").textContent = data.content;
-    } catch {
-      document.getElementById("stateText").textContent = "Unable to load WORKSPACE_STATE.md.";
+  function clean(s) { return String(s || '').replace(/[\r\n\[\]]+/g, ' ').replace(/->|→/g, '-').trim(); }
+
+  function format(o) {
+    var head = '### [' + o.time + ' CT] ' + clean(o.sender) + (o.targets ? ' -> ' + clean(o.targets) : '') +
+               (o.item ? ' [' + clean(o.item).toUpperCase() + ']' : '');
+    var body = String(o.body || '').replace(/\r\n?/g, '\n').split('\n').map(function (l) {
+      return (/^\s*(#{2,4}\s*\[|\*\*\[)\d{4}-/.test(l) || /^\*\*.+?\*\*\s*\|\s*`/.test(l) || /^\s*-{3,}\s*$/.test(l)) ? '> ' + l : l;
+    }).join('\n').replace(/\s+$/, '');
+    return '\n' + head + '\n' + body + '\n';
+  }
+
+  function ctNow(d) {
+    var p = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit',
+      day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(d || new Date());
+    function g(t) { for (var i = 0; i < p.length; i++) if (p[i].type === t) return p[i].value; return ''; }
+    var h = g('hour'); if (h === '24') h = '00';
+    return g('year') + '-' + g('month') + '-' + g('day') + ' ' + h + ':' + g('minute');
+  }
+
+  return { parse: parse, format: format, family: family, ctNow: ctNow };
+})();
+/* ===== END PARSER ===== */
+
+/* ===== Transport: local Python server (desktop) or Apps Script (phone) ===== */
+var IS_GAS = !!(window.google && google.script && google.script.run);
+var Api = IS_GAS ? {
+  call: function (fn) { var args = [].slice.call(arguments, 1);
+    return new Promise(function (ok, bad) { var r = google.script.run.withSuccessHandler(ok).withFailureHandler(bad); r[fn].apply(r, args); }); },
+  comms: function (etag) { return this.call('getComms', etag || ''); },
+  append: function (entry) { return this.call('appendComms', entry); },
+  state: function () { return this.call('getState'); }
+} : {
+  j: function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); },
+  comms: function (etag) { return fetch('/api/comms?etag=' + encodeURIComponent(etag || ''), { cache: 'no-store' }).then(this.j); },
+  append: function (entry) { return fetch('/api/comms', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ entry: entry }) }).then(this.j); },
+  state: function () { return fetch('/api/state', { cache: 'no-store' }).then(this.j); }
+};
+var POLL_MS = IS_GAS ? 15000 : 3000;
+
+/* ===== Rendering ===== */
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+  return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+function inline(s) {
+  s = esc(s);
+  s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]+[^\s<).,;:!?'"])/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
+  return s;
+}
+function mdLite(text) {
+  var lines = String(text || '').split('\n'), html = [], inList = false, para = [];
+  function flushP() { if (para.length) { html.push('<p>' + para.join('<br>') + '</p>'); para = []; } }
+  function flushL() { if (inList) { html.push('</ul>'); inList = false; } }
+  lines.forEach(function (l) {
+    var m;
+    if ((m = l.match(/^\s*[-*•]\s+(.*)$/)) || (m = l.match(/^\s*\d+[.)]\s+(.*)$/))) {
+      flushP(); if (!inList) { html.push('<ul>'); inList = true; } html.push('<li>' + inline(m[1]) + '</li>');
+    } else if ((m = l.match(/^\s*>\s?(.*)$/))) { flushP(); flushL(); html.push('<blockquote>' + inline(m[1]) + '</blockquote>');
+    } else if ((m = l.match(/^\s*#{1,6}\s+(.*)$/))) { flushP(); flushL(); html.push('<h4>' + inline(m[1]) + '</h4>');
+    } else if (!l.trim()) { flushP(); flushL();
+    } else { flushL(); para.push(inline(l)); }
+  });
+  flushP(); flushL();
+  return html.join('');
+}
+
+var state = { etag: '', content: '', msgs: [], filter: 'all', q: '', showAll: false, fileName: '' };
+var feed = document.getElementById('feed'), statusEl = document.getElementById('status');
+
+function setStatus(t, cls) { statusEl.textContent = t; statusEl.className = 'status' + (cls ? ' ' + cls : ''); }
+
+function visible(m) {
+  var f = state.filter;
+  if (f === 'me' && !/darek|\ball\b|you/i.test(m.targets + ' ' + (m.targets ? '' : m.body.slice(0, 200)))) return false;
+  if (f !== 'all' && f !== 'me' && m.family !== f) return false;
+  if (state.q) { var q = state.q.toLowerCase();
+    if ((m.sender + ' ' + m.targets + ' ' + m.item + ' ' + m.body).toLowerCase().indexOf(q) < 0) return false; }
+  return true;
+}
+
+function render(keepScroll) {
+  var atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+  var list = state.msgs.filter(visible);
+  var LIMIT = 60, hidden = 0;
+  if (!state.showAll && list.length > LIMIT) { hidden = list.length - LIMIT; list = list.slice(-LIMIT); }
+  var html = [];
+  if (hidden) html.push('<button class="more" id="moreBtn">Show ' + hidden + ' earlier</button>');
+  if (!list.length) html.push('<div class="empty">No messages match.</div>');
+  var lastDay = '';
+  list.forEach(function (m) {
+    var day = (m.time || '').slice(0, 10);
+    if (day && day !== lastDay) { html.push('<div class="day">' + esc(day) + '</div>'); lastDay = day; }
+    html.push('<div class="msg ' + m.family + '"><div class="meta"><span><span class="sender">' + esc(m.sender) + '</span>' +
+      (m.targets ? ' → ' + esc(m.targets) : '') + (m.item ? ' <span class="item">[' + esc(m.item) + ']</span>' : '') +
+      '</span><span>' + esc((m.time || '').slice(11)) + (m.tz ? ' ' + esc(m.tz) : '') + '</span></div>' +
+      '<div class="body">' + mdLite(m.body) + '</div></div>');
+  });
+  feed.innerHTML = html.join('');
+  var mb = document.getElementById('moreBtn');
+  if (mb) mb.onclick = function () { state.showAll = true; render(true); };
+  if (!keepScroll || atBottom) feed.scrollTop = feed.scrollHeight;
+}
+
+function applyComms(d) {
+  if (!d) return;
+  state.fileName = d.file || state.fileName;
+  if (d.unchanged) return;
+  state.etag = d.etag || '';
+  if (d.content !== state.content) { state.content = d.content || ''; state.msgs = LairiatComms.parse(state.content); render(true); }
+}
+
+var polling = false;
+function poll() {
+  if (polling || document.hidden) return;
+  polling = true;
+  Api.comms(state.etag).then(function (d) {
+    applyComms(d);
+    setStatus((state.fileName || 'Agent_comms.md') + ' · ' + state.msgs.length + ' msgs · ' + LairiatComms.ctNow().slice(11) + ' CT', 'live');
+  }).catch(function (e) {
+    setStatus(IS_GAS ? 'Offline: ' + (e && e.message || e) : 'Offline (start Launch_Lairiat)', 'err');
+  }).then(function () { polling = false; });
+}
+
+function send() {
+  var input = document.getElementById('input'), body = input.value.trim();
+  if (!body) return;
+  var entry = LairiatComms.format({ time: LairiatComms.ctNow(), sender: document.getElementById('from').value,
+    targets: document.getElementById('to').value, item: document.getElementById('itemId').value.trim(), body: body });
+  var btn = document.getElementById('sendBtn'); btn.disabled = true; setStatus('Sending…');
+  Api.append(entry).then(function (d) {
+    input.value = ''; state.etag = ''; applyComms(d); feed.scrollTop = feed.scrollHeight; setStatus('Sent', 'live');
+  }).catch(function (e) { setStatus('Send failed: ' + (e && e.message || e), 'err'); })
+    .then(function () { btn.disabled = false; });
+}
+
+/* ===== State view ===== */
+function renderState(md) {
+  var box = document.getElementById('stateBox');
+  var text = String(md || '').replace(/\r\n?/g, '\n');
+  var sections = text.split(/\n(?=## )/), html = [];
+  var head = sections.shift() || '';
+  var upd = head.match(/\*\*Updated:\*\*\s*([^\n]+)/);
+  html.push('<p class="stamp">' + (upd ? 'Updated ' + inline(upd[1]) : inline(head.split('\n')[0])) + '</p>');
+  sections.forEach(function (sec, si) {
+    var lines = sec.split('\n'), title = lines.shift().replace(/^##\s*/, '');
+    var body = lines.join('\n');
+    var inner = '';
+    if (/\|.*\|/.test(body) && /Prefix/.test(body)) {
+      var rows = body.split('\n').filter(function (l) { return /^\|/.test(l) && !/^\|\s*-/.test(l); }).map(function (l) {
+        return l.replace(/^\||\|$/g, '').split('|').map(function (c) { return c.trim(); }); });
+      rows.shift();
+      inner = rows.map(function (r) {
+        return '<div class="task' + (+r[3] > 0 ? ' over' : '') + '"><strong>' + esc(r[0]) + '</strong> ' + esc(r[1]) +
+          ' <span class="badge">' + esc(r[2]) + ' open</span> ' + (+r[3] > 0 ? '<span class="badge over">' + esc(r[3]) + ' overdue</span> ' : '') +
+          '<span class="badge">next ' + esc(r[4]) + '</span></div>'; }).join('');
+    } else if (/\n### /.test('\n' + body)) {
+      var subs = ('\n' + body).split(/\n(?=### )/).filter(function (s) { return s.trim(); });
+      inner = subs.map(function (s) {
+        var sl = s.replace(/^\n/, '').split('\n'), st = sl.shift().replace(/^###\s*/, '');
+        if (!/^###/.test(s.replace(/^\n/, ''))) return mdLite(s);
+        var tasks = sl.filter(function (l) { return l.trim(); });
+        var over = tasks.filter(function (l) { return /OVERDUE/.test(l); }).length;
+        return '<details><summary><span>' + esc(st) + '</span><span><span class="badge">' + tasks.length + '</span>' +
+          (over ? ' <span class="badge over">' + over + ' overdue</span>' : '') + '</span></summary><div class="inner">' +
+          tasks.map(function (l) { return '<div class="task' + (/OVERDUE/.test(l) ? ' over' : '') + '">' + inline(l.replace(/^\s*-\s*/, '')) + '</div>'; }).join('') +
+          '</div></details>'; }).join('');
+    } else {
+      inner = body.split('\n').filter(function (l) { return l.trim(); }).map(function (l) {
+        return '<div class="task">' + inline(l.replace(/^\s*-\s*/, '')) + '</div>'; }).join('');
     }
-  }
+    html.push('<details' + (si === 0 ? ' open' : '') + '><summary>' + esc(title) + '</summary><div class="inner">' + inner + '</div></details>');
+  });
+  box.innerHTML = html.join('');
+}
+function loadState() {
+  Api.state().then(function (d) { renderState(d && d.content); })
+    .catch(function () { document.getElementById('stateBox').innerHTML = '<div class="empty">Unable to load WORKSPACE_STATE.md.</div>'; });
+}
 
-  async function send() {
-    const body = input.value.trim();
-    if (!body) return;
-    const sender = document.getElementById("sender").value;
-    const target = document.getElementById("target").value;
-    const item = document.getElementById("itemId").value.trim();
-    const entry = `**${sender}** | \`${timestampLocal()}\` | ${target}${item ? ` | \`${item}\`` : ""}\n${body}\n\n---\n`;
-    input.value = "";
-    const res = await fetch("/api/comms", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ entry })
-    });
-    const data = await res.json();
-    lastText = data.content;
-    render(lastText);
-  }
-
-  document.getElementById("sendBtn").onclick = send;
-  input.addEventListener("keydown", e => { if (e.ctrlKey && e.key === "Enter") send(); });
-
-  document.getElementById("tabChat").onclick = () => {
-    document.getElementById("tabChat").classList.add("active");
-    document.getElementById("tabBoard").classList.remove("active");
-    document.getElementById("viewChat").classList.add("active");
-    document.getElementById("viewBoard").classList.remove("active");
-  };
-  document.getElementById("tabBoard").onclick = () => {
-    document.getElementById("tabBoard").classList.add("active");
-    document.getElementById("tabChat").classList.remove("active");
-    document.getElementById("viewBoard").classList.add("active");
-    document.getElementById("viewChat").classList.remove("active");
-    loadState();
-  };
-
-  document.getElementById("copyRowBtn").onclick = () => {
-    const entries = parseEntries(lastText);
-    const last = entries[entries.length - 1];
-    if (!last) return;
-    const tsv = [last.time, last.sender, "Workspace", last.item || "-", last.body.replace(/\n/g, " "), "Logged via Lairiat", "", last.target.replace("@",""), ""].join("\t");
-    navigator.clipboard.writeText(tsv);
-    statusEl.textContent = "Copied TSV row to clipboard";
-  };
-
-  pollComms();
-  setInterval(pollComms, 2500);
+/* ===== Wiring ===== */
+function tab(which) {
+  ['Comms', 'State'].forEach(function (t) {
+    document.getElementById('tab' + t).classList.toggle('active', t === which);
+    document.getElementById('view' + t).classList.toggle('active', t === which);
+  });
+  if (which === 'State') loadState();
+}
+document.getElementById('tabComms').onclick = function () { tab('Comms'); };
+document.getElementById('tabState').onclick = function () { tab('State'); };
+document.getElementById('sendBtn').onclick = send;
+document.getElementById('input').addEventListener('keydown', function (e) { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') send(); });
+document.getElementById('chips').addEventListener('click', function (e) {
+  var b = e.target.closest('.chip'); if (!b) return;
+  [].forEach.call(document.querySelectorAll('.chip'), function (c) { c.classList.toggle('on', c === b); });
+  state.filter = b.getAttribute('data-f'); state.showAll = false; render(false);
+});
+document.getElementById('search').addEventListener('input', function (e) { state.q = e.target.value.trim(); render(false); });
+document.addEventListener('visibilitychange', function () { if (!document.hidden) poll(); });
+poll();
+setInterval(poll, POLL_MS);
 </script>
 </body>
 </html>

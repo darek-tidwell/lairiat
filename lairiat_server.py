@@ -8,8 +8,9 @@ import http.server
 import json
 import os
 import sys
+import threading
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
 
 PORT = int(os.environ.get("LAIRIAT_PORT", "8765"))
 BASE_DIR = Path(__file__).resolve().parent
@@ -24,6 +25,19 @@ if not _ENV_COMMS and not COMMS_FILE.exists():
     else:
         COMMS_FILE.parent.mkdir(parents=True, exist_ok=True)
         COMMS_FILE.write_text("", encoding="utf-8")
+
+MAX_ENTRY_BYTES = 64 * 1024
+_APPEND_LOCK = threading.Lock()
+
+
+def file_etag(path):
+    """Cheap change marker: modified time + size. Lets clients skip re-downloading an unchanged file."""
+    try:
+        st = path.stat()
+        return f"{st.st_mtime_ns}-{st.st_size}"
+    except OSError:
+        return ""
+
 
 def find_workspace_state():
     if _ENV_STATE and Path(_ENV_STATE).exists():
@@ -52,8 +66,12 @@ class LairiatHandler(http.server.SimpleHTTPRequestHandler):
             self.path = "/Lairiat_Hub.html"
             return super().do_GET()
         if path == "/api/comms":
+            etag = file_etag(COMMS_FILE)
+            known = parse_qs(urlparse(self.path).query).get("etag", [""])[0]
+            if known and known == etag:
+                return self._send_json({"file": COMMS_FILE.name, "etag": etag, "unchanged": True})
             text = COMMS_FILE.read_text(encoding="utf-8") if COMMS_FILE.exists() else ""
-            return self._send_json({"file": str(COMMS_FILE.name), "content": text})
+            return self._send_json({"file": COMMS_FILE.name, "etag": etag, "content": text})
         if path == "/api/state":
             state_file = find_workspace_state()
             if state_file:
@@ -65,11 +83,23 @@ class LairiatHandler(http.server.SimpleHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/comms":
             length = int(self.headers.get("Content-Length", "0"))
-            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            if length <= 0 or length > MAX_ENTRY_BYTES:
+                return self._send_json({"ok": False, "error": "entry missing or too large"}, 400)
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+            except ValueError:
+                return self._send_json({"ok": False, "error": "bad JSON"}, 400)
             entry = body.get("entry", "")
-            with open(COMMS_FILE, "a", encoding="utf-8") as f:
-                f.write(entry)
-            return self._send_json({"ok": True, "content": COMMS_FILE.read_text(encoding="utf-8")})
+            if not isinstance(entry, str) or not entry.strip():
+                return self._send_json({"ok": False, "error": "empty entry"}, 400)
+            with _APPEND_LOCK:
+                existing = COMMS_FILE.read_text(encoding="utf-8") if COMMS_FILE.exists() else ""
+                with open(COMMS_FILE, "a", encoding="utf-8", newline="\n") as f:
+                    if existing and not existing.endswith("\n"):
+                        f.write("\n")
+                    f.write(entry if entry.endswith("\n") else entry + "\n")
+            text = COMMS_FILE.read_text(encoding="utf-8")
+            return self._send_json({"ok": True, "file": COMMS_FILE.name, "etag": file_etag(COMMS_FILE), "content": text})
         self.send_error(404)
 
     def log_message(self, format, *args):

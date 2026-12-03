@@ -4,6 +4,18 @@
 ---
 
 ## Entries (Newest First)
+- **v1.1.1 | Public-repo hygiene + AG | 2026-12-03 (Claude, LAI-01) | No private IDs or contact details in the repo; Antigravity agent added**
+  - `apps_script/Lairiat_Mobile.gs` no longer contains Drive file IDs. It reads `COMMS_FILE_ID` and `STATE_FILE_ID` from Script Properties and stops with a clear message if either is missing. Existing deployments keep working until they are updated; when updating, add the two properties first (`docs/MOBILE_SETUP.md`, step 1.4).
+  - `docs/MOBILE_SETUP.md`: setup now includes the Script Properties step; no account email in the instructions.
+  - Hub: "→ AG (Antigravity)" added to the To menu and AG is colored with Gemini; the Grok CEO target is now `Grok (CEO bot)`.
+  - `docs/Agent_Comms.md` (sample file) reset to empty; examples in `docs/COMMS_FORMAT.md` and the tests use generic bot names.
+
+- **v1.1.0 | Comms + Mobile | 2026-12-02 (Claude, LAI-01 / LAI-02) | Hub reads the real Agent_comms.md; phone version via Apps Script**
+  - `Lairiat_Hub.html` rewritten. It now parses the shared format (`docs/COMMS_FORMAT.md`: `### [ts CT] Sender -> Targets`, `**[ts CT] Sender:**`, plus legacy v1.0 blocks) and writes the same format with Chicago timestamps. All HTML is escaped. Layout is responsive (phone and desktop), with filters (To Darek / agent / search), "show earlier" paging, and State shown as project cards.
+  - `lairiat_server.py`: the hub only re-downloads comms when the file changed (`?etag=`). Appends are locked and validated (empty or oversized entries rejected).
+  - New `apps_script/Lairiat_Mobile.gs`: an Apps Script web app that serves the same hub to iPhone and Android and reads/appends Agent_comms.md in Drive. Setup is in `docs/MOBILE_SETUP.md`.
+  - Tests: 9 (added change-only polling, Apps Script file, and hub parser checks).
+
 - **v1.0.3 | Assets & QA | Logo Bundled | Added `assets/lairiat-logo.jpg` directly into release bundle**
   - Bundled `assets/lairiat-logo.jpg` into the `assets/` folder so `README.md` and `Lairiat_Hub.html` display the logo out of the box.
   - Updated `tests/test_lairiat.py` to verify `assets/lairiat-logo.jpg` is present in every release.
