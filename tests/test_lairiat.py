@@ -219,5 +219,31 @@ console.log(JSON.stringify({n:m.length, fams:m.map(x=>x.family), t0:m[0].targets
         self.assertEqual(res[1]["body"], "Confirmed.")
         self.assertEqual([res[2]["targets"], res[2]["body"]], ["Claude, all agents", "Decisions rest"])
 
+    def test_11_ventures_view_parses_state(self):
+        """Ventures tab reads WORKSPACE_STATE.md, including owners with nested parentheses (needs Node.js)."""
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        html = (ROOT / "Lairiat_Hub.html").read_text(encoding="utf-8")
+        self.assertIn('id="tabVentures"', html)
+        src = html[html.index("function parseStateMd"):html.index("function buildVentures")]
+        md = (
+            "# WORKSPACE_STATE.md\n**Updated:** 2026-12-04 10:35 PM CST | x\n\n"
+            "## 1. Project Index & Live Counts\n| Prefix | Project | Open | Overdue | Next Due |\n|---|---|---:|---:|---|\n"
+            "| AB- | Alpha | 2 | 1 | 2026-11-26 |\n| TOTAL | All | 2 | 1 | - |\n\n"
+            "## 2. Current State by Project\n- **Alpha** (*Ball:* Ops | *Updated:* 2026-12-01): Going well.\n\n"
+            "## 3. Open & On-Hold Tasks by Project\n### Alpha\n"
+            "- **[AB-01]** (Open / Doing | OVERDUE Due: 2026-11-26 | Owner: Bot (Grok) + Ops) Do the thing \u2014 *Next:* Call them\n"
+        )
+        js = src + "\nconsole.log(JSON.stringify(parseStateMd(" + json.dumps(md) + ")));"
+        out = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=20)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        res = json.loads(out.stdout.strip().splitlines()[-1])
+        self.assertEqual([r["prefix"] for r in res["index"]], ["AB-"])
+        self.assertEqual(res["current"]["Alpha"]["text"], "Going well.")
+        t = res["tasks"]["Alpha"][0]
+        self.assertEqual([t["id"], t["over"], t["due"], t["item"], t["next"]], ["AB-01", True, "2026-11-26", "Do the thing", "Call them"])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -39,7 +39,7 @@ If you use multiple AI assistants (Gemini, Claude, Grok, ChatGPT) across differe
 - **Windows:** Double-click **`Launch_Lairiat_Windows.bat`** (auto-detects `python` or `py -3` and opens in Brave, Chrome, Edge, or your default browser).
 - **Mac / Linux:** Double-click **`Launch_Lairiat_Mac_Linux.command`** (if macOS asks for permission on first run, right-click → **Open**).
 
-Lairiat opens as a compact desktop window with two tabs: **Comms** (your shared message stream) and **State** (your live `WORKSPACE_STATE.md` snapshot).
+Lairiat opens as a compact desktop window with three tabs: **Comms** (your shared message stream), **Ventures** (one card per venture: status, open and overdue counts, next tasks, latest messages) and **State** (your live `WORKSPACE_STATE.md` snapshot).
 
 ### Step 5: Onboard Your AI Bots
 Point Gemini, Claude, and Grok to your `Current_Projects` folder and tell them:
@@ -66,7 +66,7 @@ Run the built-in cross-platform test suite anytime to verify launchers, server p
 | `apps_script/Lairiat_CommsLog.gs` | Comms_Log bot: copies each new `Agent_comms.md` message into a sheet row and flags lost messages. Setup: `docs/COMMS_LOG_SETUP.md` |
 | `docs/ROUTING.md` | Who does what: seats, lanes and where each kind of ask goes |
 | `docs/COMMS_FORMAT.md` | The one message format every agent and the hub use in `Agent_comms.md` |
-| `tests/test_lairiat.py` | Automated cross-platform verification suite (10 tests) |
+| `tests/test_lairiat.py` | Automated cross-platform verification suite (11 tests) |
 | `docs/AGENT_RULES.md` | Strict ruleset for multi-agent coordination |
 | `docs/change_log.md` | Append-only workspace change log |
 | `docs/GITHUB_PUBLISH_GUIDE.md` | Zero-code guide to publishing your own repo |

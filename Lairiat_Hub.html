@@ -76,8 +76,22 @@
   .stamp { font-size:11.5px; color:var(--muted); margin:0 0 10px; }
   .task { font-size:13px; margin:6px 0; padding-left:8px; border-left:2px solid var(--border); }
   .task.over { border-left-color:var(--warn); }
+  #ventureBox { flex:1; overflow-y:auto; padding:10px 12px; -webkit-overflow-scrolling:touch; }
+  .vcard { background:var(--panel); border:1px solid var(--border); border-left:4px solid var(--accent); border-radius:8px;
+    padding:10px 12px; margin-bottom:10px; overflow-wrap:anywhere; }
+  .vcard.hot { border-left-color:var(--warn); }
+  .vhead { display:flex; justify-content:space-between; align-items:flex-start; gap:8px; margin-bottom:6px; }
+  .vname { font-weight:700; font-size:15px; }
+  .vbadges { display:flex; gap:4px; flex-wrap:wrap; justify-content:flex-end; }
+  .vlabel { font-size:11px; text-transform:uppercase; letter-spacing:.6px; color:var(--muted); margin:8px 0 2px; }
+  .vstate { font-size:13px; color:var(--text); }
+  .vstate .ball { color:var(--muted); font-size:12px; }
+  .vmsg { font-size:12.5px; margin:4px 0; padding-left:8px; border-left:2px solid var(--border); color:var(--muted); }
+  .vmsg b { color:var(--text); font-weight:600; }
+  .vlink { font-size:12px; padding:4px 10px; min-height:30px; margin-top:8px; }
+  @media (max-width: 420px) { header .tabs button { padding:7px 9px; } }
   .empty { color:var(--muted); font-size:13px; padding:20px 4px; text-align:center; }
-  @media (min-width: 900px) { #feed, #stateBox, .chips, footer { padding-left:max(12px, calc(50% - 420px)); padding-right:max(12px, calc(50% - 420px)); } }
+  @media (min-width: 900px) { #feed, #stateBox, #ventureBox, .chips, footer { padding-left:max(12px, calc(50% - 420px)); padding-right:max(12px, calc(50% - 420px)); } }
 </style>
 </head>
 <body>
@@ -91,6 +105,7 @@
   </div>
   <div class="tabs">
     <button id="tabComms" class="active">Comms</button>
+    <button id="tabVentures">Ventures</button>
     <button id="tabState">State</button>
   </div>
 </header>
@@ -127,6 +142,10 @@
       <button class="send" id="sendBtn">Send</button>
     </div>
   </footer>
+</section>
+
+<section id="viewVentures" class="view">
+  <div id="ventureBox"><div class="empty">Loading ventures…</div></div>
 </section>
 
 <section id="viewState" class="view">
@@ -372,14 +391,129 @@ function loadState() {
     .catch(function () { document.getElementById('stateBox').innerHTML = '<div class="empty">Unable to load WORKSPACE_STATE.md.</div>'; });
 }
 
+/* ===== Ventures view: one card per venture, built from WORKSPACE_STATE.md + the comms feed ===== */
+// Ledger prefixes shown together on one card. Any prefix not listed gets a card of its own.
+var VENTURE_GROUPS = [['WO-', 'RSW-'], ['CPN-', 'CAS-', 'CS-'], ['PER-', 'JOB-', 'MH-']];
+
+function parseStateMd(md) {
+  var text = String(md || '').replace(/\r\n?/g, '\n');
+  var out = { index: [], current: {}, tasks: {} };
+  var secs = text.split(/\n(?=## )/);
+  secs.forEach(function (sec) {
+    var title = (sec.match(/^## (.*)/) || [])[1] || '';
+    if (/Index/i.test(title)) {
+      sec.split('\n').forEach(function (l) {
+        if (!/^\|/.test(l) || /^\|\s*-/.test(l)) return;
+        var c = l.replace(/^\||\|$/g, '').split('|').map(function (x) { return x.trim(); });
+        if (/^[A-Z]{2,4}-$/.test(c[0])) out.index.push({ prefix: c[0], project: c[1], open: +c[2] || 0, overdue: +c[3] || 0, next: c[4] || '' });
+      });
+    } else if (/Current State/i.test(title)) {
+      sec.split('\n').forEach(function (l) {
+        var m = l.match(/^-\s*\*\*(.+?)\*\*\s*\((.*?)\):\s*(.*)$/);
+        if (m) out.current[m[1].trim()] = { meta: m[2].replace(/\*/g, ''), text: m[3] };
+      });
+    } else if (/Tasks/i.test(title)) {
+      var proj = '';
+      sec.split('\n').forEach(function (l) {
+        var h = l.match(/^###\s+(.*)/);
+        if (h) { proj = h[1].trim(); out.tasks[proj] = out.tasks[proj] || []; return; }
+        var m = l.match(/^-\s*\*\*\[([^\]]+)\]\*\*\s*\((.*)$/);
+        if (!m || !proj) return;
+        // The (status | due | owner) part can hold nested parentheses, e.g. "Owner: Cascade (Grok bot)".
+        var rest = m[2], depth = 1, k = 0;
+        for (; k < rest.length && depth; k++) { if (rest[k] === '(') depth++; else if (rest[k] === ')') depth--; }
+        m = [m[0], m[1], rest.slice(0, k - 1), rest.slice(k).trim()];
+        var due = (m[2].match(/Due:\s*(\d{4}-\d{2}-\d{2})/) || [])[1] || '';
+        var parts = m[3].split(/\s+—\s+\*Next:\*\s*/);
+        out.tasks[proj].push({ id: m[1], over: /OVERDUE/.test(m[2]), due: due, item: parts[0], next: parts[1] || '' });
+      });
+    }
+  });
+  return out;
+}
+
+function buildVentures(st) {
+  var used = {}, groups = [];
+  VENTURE_GROUPS.forEach(function (g) {
+    var rows = st.index.filter(function (r) { return g.indexOf(r.prefix) >= 0; });
+    if (rows.length) { groups.push(rows); rows.forEach(function (r) { used[r.prefix] = 1; }); }
+  });
+  st.index.forEach(function (r) { if (!used[r.prefix]) groups.push([r]); });
+  return groups.map(function (rows) {
+    var v = { prefixes: rows.map(function (r) { return r.prefix; }), names: rows.map(function (r) { return r.project; }),
+      open: 0, overdue: 0, next: '', states: [], tasks: [] };
+    rows.forEach(function (r) {
+      v.open += r.open; v.overdue += r.overdue;
+      if (/^\d{4}-/.test(r.next) && (!v.next || r.next < v.next)) v.next = r.next;
+      if (st.current[r.project]) v.states.push({ name: r.project, s: st.current[r.project] });
+      v.tasks = v.tasks.concat(st.tasks[r.project] || []);
+    });
+    v.tasks.sort(function (a, b) {
+      if (a.over !== b.over) return a.over ? -1 : 1;
+      return (a.due || '9999') < (b.due || '9999') ? -1 : (a.due || '9999') > (b.due || '9999') ? 1 : 0;
+    });
+    var re = new RegExp('\\b(' + v.prefixes.map(function (p) { return p.replace('-', '\\-'); }).join('|') + ')\\d', 'i');
+    v.msgs = state.msgs.filter(function (m) { return re.test(m.item + ' ' + m.body); }).slice(-2).reverse();
+    return v;
+  }).sort(function (a, b) { return b.overdue - a.overdue || b.open - a.open; });
+}
+
+function clip(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+
+function renderVentures(md) {
+  var box = document.getElementById('ventureBox');
+  var st = parseStateMd(md);
+  if (!st.index.length) { box.innerHTML = '<div class="empty">No project index in WORKSPACE_STATE.md yet.</div>'; return; }
+  var upd = String(md).match(/\*\*Updated:\*\*\s*([^|\n]+)/);
+  var html = ['<p class="stamp">' + (upd ? 'Ledger snapshot ' + esc(upd[1].trim()) : '') + ' · newest messages from the live feed</p>'];
+  buildVentures(st).forEach(function (v) {
+    html.push('<div class="vcard' + (v.overdue ? ' hot' : '') + '"><div class="vhead"><div class="vname">' + esc(v.names.join(' + ')) +
+      ' <span class="badge">' + esc(v.prefixes.join(' ')) + '</span></div><div class="vbadges"><span class="badge">' + v.open + ' open</span>' +
+      (v.overdue ? '<span class="badge over">' + v.overdue + ' overdue</span>' : '') +
+      (v.next ? '<span class="badge">next ' + esc(v.next) + '</span>' : '') + '</div></div>');
+    v.states.forEach(function (x) {
+      html.push('<div class="vstate">' + (v.states.length > 1 ? '<b>' + esc(x.name) + ':</b> ' : '') + inline(clip(x.s.text, 240)) +
+        '<div class="ball">' + esc(clip(x.s.meta, 160)) + '</div></div>');
+    });
+    if (v.tasks.length) {
+      html.push('<div class="vlabel">Next up</div>');
+      v.tasks.slice(0, 3).forEach(function (t) {
+        html.push('<div class="task' + (t.over ? ' over' : '') + '"><strong>' + esc(t.id) + '</strong> ' + inline(clip(t.item, 140)) +
+          (t.due ? ' <span class="badge' + (t.over ? ' over' : '') + '">' + esc(t.due) + '</span>' : '') +
+          (t.next ? '<div class="ball" style="color:var(--muted);font-size:12px">Next: ' + inline(clip(t.next, 160)) + '</div>' : '') + '</div>');
+      });
+    }
+    if (v.msgs.length) {
+      html.push('<div class="vlabel">Latest in comms</div>');
+      v.msgs.forEach(function (m) {
+        html.push('<div class="vmsg"><b>' + esc(m.sender) + '</b> · ' + esc(m.time || '') + (m.item ? ' [' + esc(m.item) + ']' : '') +
+          '<br>' + esc(clip(m.body.replace(/[*`#>]/g, '').replace(/\s+/g, ' '), 180)) + '</div>');
+      });
+    }
+    html.push('<button class="vlink" data-q="' + esc(v.prefixes[0]) + '">Open ' + esc(v.prefixes[0]) + ' messages</button></div>');
+  });
+  box.innerHTML = html.join('');
+}
+function loadVentures() {
+  Api.state().then(function (d) { state.stateMd = d && d.content || ''; renderVentures(state.stateMd); })
+    .catch(function () { document.getElementById('ventureBox').innerHTML = '<div class="empty">Unable to load WORKSPACE_STATE.md.</div>'; });
+}
+
 /* ===== Wiring ===== */
 function tab(which) {
-  ['Comms', 'State'].forEach(function (t) {
+  ['Comms', 'Ventures', 'State'].forEach(function (t) {
     document.getElementById('tab' + t).classList.toggle('active', t === which);
     document.getElementById('view' + t).classList.toggle('active', t === which);
   });
   if (which === 'State') loadState();
+  if (which === 'Ventures') loadVentures();
 }
+document.getElementById('tabVentures').onclick = function () { tab('Ventures'); };
+document.getElementById('ventureBox').addEventListener('click', function (e) {
+  var b = e.target.closest('.vlink'); if (!b) return;
+  var q = b.getAttribute('data-q'); document.getElementById('search').value = q; state.q = q; state.showAll = true;
+  tab('Comms'); render(false);
+});
 document.getElementById('tabComms').onclick = function () { tab('Comms'); };
 document.getElementById('tabState').onclick = function () { tab('State'); };
 document.getElementById('sendBtn').onclick = send;

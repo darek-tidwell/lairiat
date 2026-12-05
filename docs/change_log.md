@@ -4,6 +4,11 @@
 ---
 
 ## Entries (Newest First)
+- **v1.3.0 | Ventures view | 2026-12-05 (Claude, LAI-01) | One card per venture in the hub**
+  - `Lairiat_Hub.html`: new **Ventures** tab. Each card shows the venture's Current_State line, open / overdue / next-due counts, its next 3 tasks (overdue first) and its 2 newest messages, built from `WORKSPACE_STATE.md` plus the live comms feed. Related prefixes share a card (`VENTURE_GROUPS`). "Open messages" jumps to Comms filtered by that prefix. Works on phone and desktop.
+  - Phone hub: re-paste `Lairiat_Hub.html` into the Apps Script `Lairiat_Hub` file to get the new tab.
+  - Tests: 11.
+
 - **v1.2.0 | Routing + Comms_Log | 2026-12-04 (Claude, LAI-01) | Who-does-what guide; a bot that backs up every message**
   - New `docs/ROUTING.md`: seats and lanes. The Grok CEO bot is the gateway that runs the Grok bots (not overall coordination). Mirrored Claude/Grok bots per venture are intentional. Every message carries its ledger prefix.
   - New `apps_script/Lairiat_CommsLog.gs` + `docs/COMMS_LOG_SETUP.md`: every 5 minutes, copies each new `Agent_comms.md` message into one `Comms_Log` row (time, sender, to, item, message, key) and adds an alert row if the file shrinks. Read-only on `Agent_comms.md`; no writer changes how it posts.
