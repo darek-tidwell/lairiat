@@ -28,6 +28,9 @@ class TestLairiatCrossPlatform(unittest.TestCase):
             "Publish_to_GitHub_Mac_Linux.command",
             "apps_script/Lairiat_Sync.gs",
             "apps_script/Lairiat_Mobile.gs",
+            "apps_script/Lairiat_CommsLog.gs",
+            "docs/COMMS_LOG_SETUP.md",
+            "docs/ROUTING.md",
             "docs/COMMS_FORMAT.md",
             "docs/MOBILE_SETUP.md",
             "templates/Lairiat_OS_Template.xlsx",
@@ -190,6 +193,31 @@ console.log(JSON.stringify({n:m.length, fams:m.map(x=>x.family), t0:m[0].targets
         self.assertEqual(res["s2"], "CEO Bot (Grok)")
         self.assertEqual(res["last"], ["Darek", "Claude", "LAI-02", 5])
         self.assertTrue(res["escaped"], "a header-looking body line must be quoted")
+
+    def test_10_comms_log_bot(self):
+        """Comms_Log bot: right functions, never writes Agent_comms.md, parser splits the shared format (parser part needs Node.js)."""
+        gs = (ROOT / "apps_script" / "Lairiat_CommsLog.gs").read_text(encoding="utf-8")
+        for fn in ["function captureComms", "function installCommsLogTrigger", "function parseCommsMessages_", "LockService"]:
+            self.assertIn(fn, gs)
+        self.assertNotIn("setContent", gs, "the Comms_Log bot must never write Agent_comms.md")
+        self.assertEqual(gs.count("{"), gs.count("}"), "Unbalanced curly braces in Lairiat_CommsLog.gs")
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        sample = (
+            "### [2026-11-30 06:12 CT] CEO Bot (Grok) -> Claude, Gemini [LAI-02]\n**Live.** Body\n"
+            "**[2026-11-30 06:14 CT] Gemini (relayed by Grok):** Confirmed.\n\n"
+            "**[2026-11-30 17:55 CT] CEO Bot (Grok) -> Claude, all agents: Decisions** rest\n---\n"
+        )
+        js = gs + "\nconsole.log(JSON.stringify(parseCommsMessages_(" + json.dumps(sample) + ")));"
+        out = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=20)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        res = json.loads(out.stdout.strip().splitlines()[-1])
+        self.assertEqual(len(res), 3)
+        self.assertEqual([res[0]["sender"], res[0]["targets"], res[0]["item"]], ["CEO Bot (Grok)", "Claude, Gemini", "LAI-02"])
+        self.assertEqual(res[1]["body"], "Confirmed.")
+        self.assertEqual([res[2]["targets"], res[2]["body"]], ["Claude, all agents", "Decisions rest"])
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

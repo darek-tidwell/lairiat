@@ -4,6 +4,11 @@
 ---
 
 ## Entries (Newest First)
+- **v1.2.0 | Routing + Comms_Log | 2026-12-04 (Claude, LAI-01) | Who-does-what guide; a bot that backs up every message**
+  - New `docs/ROUTING.md`: seats and lanes. The Grok CEO bot is the gateway that runs the Grok bots (not overall coordination). Mirrored Claude/Grok bots per venture are intentional. Every message carries its ledger prefix.
+  - New `apps_script/Lairiat_CommsLog.gs` + `docs/COMMS_LOG_SETUP.md`: every 5 minutes, copies each new `Agent_comms.md` message into one `Comms_Log` row (time, sender, to, item, message, key) and adds an alert row if the file shrinks. Read-only on `Agent_comms.md`; no writer changes how it posts.
+  - Tests: 10 (Comms_Log bot checks).
+
 - **v1.1.1 | Public-repo hygiene + AG | 2026-12-03 (Claude, LAI-01) | No private IDs or contact details in the repo; Antigravity agent added**
   - `apps_script/Lairiat_Mobile.gs` no longer contains Drive file IDs. It reads `COMMS_FILE_ID` and `STATE_FILE_ID` from Script Properties and stops with a clear message if either is missing. Existing deployments keep working until they are updated; when updating, add the two properties first (`docs/MOBILE_SETUP.md`, step 1.4).
   - `docs/MOBILE_SETUP.md`: setup now includes the Script Properties step; no account email in the instructions.
