@@ -272,5 +272,62 @@ console.log(JSON.stringify({n:m.length, fams:m.map(x=>x.family), t0:m[0].targets
         t = res["tasks"]["Alpha"][0]
         self.assertEqual([t["id"], t["over"], t["due"], t["item"], t["next"]], ["AB-01", True, "2026-11-26", "Do the thing", "Call them"])
 
+    def _load_server(self, folder):
+        import importlib.util
+        os.environ["LAIRIAT_COMMS_FILE"] = str(folder / "Agent_comms.md")
+        try:
+            spec = importlib.util.spec_from_file_location("lairiat_server_under_test", ROOT / "lairiat_server.py")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+        finally:
+            os.environ.pop("LAIRIAT_COMMS_FILE", None)
+
+    def test_12_inbox_bookmarks(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            (folder / "Agent_comms.md").write_text(
+                "### [2026-12-06 10:00 CT] Darek -> All\nhello all\n"
+                "### [2026-12-06 10:05 CT] AG -> Claude\nag to claude\n"
+                "**[2026-12-06 10:06 CT] Claude -> AG:** claude to ag\n"
+                "### [2026-12-06 10:07 CT] Darek (via AG) -> Grok\nrelayed words\n", encoding="utf-8")
+            srv = self._load_server(folder)
+            first = srv.inbox("AG")
+            # AG's own message is left out; Darek's relayed words are not AG's own.
+            self.assertEqual([m["ts"] for m in first["messages"]], ["2026-12-06 10:00", "2026-12-06 10:06", "2026-12-06 10:07"])
+            self.assertEqual([m["for_you"] for m in first["messages"]], [True, True, False])
+            self.assertEqual(srv.inbox("AG")["count"], 0)  # nothing read twice
+            with open(folder / "Agent_comms.md", "a", encoding="utf-8") as f:
+                f.write("### [2026-12-06 10:10 CT] CEO Tidwell's GreenWorX (Grok) -> AG (Gemini)\nnew one\n")
+            self.assertEqual(srv.inbox("ag", peek=True)["count"], 1)
+            self.assertEqual(srv.inbox("ag")["count"], 1)  # peek did not move the bookmark
+            self.assertEqual(srv.inbox("ag")["count"], 0)
+            # Grok, mine only: Darek -> All and Darek (via AG) -> Grok; its own 10:10 message is left out.
+            self.assertEqual(srv.inbox("grok", mine_only=True)["count"], 2)
+
+    def test_13_archive_keeps_recent_tail(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            text = ("---\n### [2026-11-20 09:00 CT] Darek -> All\nold one\n"
+                    "**[2026-11-21 09:00 CT] Claude:** old two\n"
+                    "### [2099-01-01 09:00 CT] Darek -> All\nfuture-dated stays\n")
+            (folder / "Agent_comms.md").write_text(text, encoding="utf-8")
+            srv = self._load_server(folder)
+            srv.inbox("claude")  # bookmark at the last message
+            res = srv.archive_old()
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["moved"], 2)
+            live = (folder / "Agent_comms.md").read_text(encoding="utf-8")
+            self.assertTrue(live.startswith("<!-- lairiat-archive"))
+            self.assertNotIn("old one", live)
+            self.assertIn("future-dated stays", live)
+            arch = (folder / "Agent_comms_archive_2026-11.md").read_text(encoding="utf-8")
+            self.assertIn("old one", arch)
+            self.assertIn("old two", arch)
+            self.assertEqual(srv.archive_old(force=True)["moved"], 0)  # the last message always stays
+            self.assertEqual(srv.inbox("claude")["count"], 0)  # bookmark still valid after archiving
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

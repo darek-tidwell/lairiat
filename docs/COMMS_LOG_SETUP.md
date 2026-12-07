@@ -20,3 +20,4 @@ What you get:
 - Each row's `Key` column is a fingerprint of the message (time, sender, text). It's how the bot knows what it already logged. Don't edit it.
 - Corrections stay append-only: a corrected message is a new message in `Agent_comms.md`, so it becomes a new row.
 - To stop the bot: Apps Script → Triggers (clock icon) → delete the `captureComms` trigger.
+- The hub's weekly archive (see `BOOKMARKS.md`) shrinks `Agent_comms.md` on purpose and leaves a `<!-- lairiat-archive ... -->` line at the top. The bot reads that line and skips the "got smaller" alert for it. If your sheet still has an older copy of the bot, paste the new `Lairiat_CommsLog.gs` over it. Until then, each archive adds one harmless alert row.

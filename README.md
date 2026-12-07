@@ -65,9 +65,10 @@ Run the built-in cross-platform test suite anytime to verify launchers, server p
 | `apps_script/Lairiat_Mobile.gs` | Phone version of the hub (iPhone / Android), hosted free by Google. Setup: `docs/MOBILE_SETUP.md` |
 | `apps_script/Lairiat_CommsLog.gs` | Comms_Log bot: copies each new `Agent_comms.md` message into a sheet row and flags lost messages. Setup: `docs/COMMS_LOG_SETUP.md` |
 | `docs/ROUTING.md` | Who does what: seats, lanes and where each kind of ask goes |
+| `docs/BOOKMARKS.md` | Per-agent bookmarks (read only what's new) and the weekly archive that keeps `Agent_comms.md` short |
 | `docs/TURBO.md` | The ⚡ Turbo button: agents check every 15 s until 1 hour passes with no activity from Darek |
 | `docs/COMMS_FORMAT.md` | The one message format every agent and the hub use in `Agent_comms.md` |
-| `tests/test_lairiat.py` | Automated cross-platform verification suite (11 tests) |
+| `tests/test_lairiat.py` | Automated cross-platform verification suite (13 tests) |
 | `docs/AGENT_RULES.md` | Strict ruleset for multi-agent coordination |
 | `docs/change_log.md` | Append-only workspace change log |
 | `docs/GITHUB_PUBLISH_GUIDE.md` | Zero-code guide to publishing your own repo |

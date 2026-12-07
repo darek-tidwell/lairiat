@@ -156,7 +156,12 @@ function captureComms() {
 
     var props = PropertiesService.getScriptProperties();
     var prev = Number(props.getProperty('COMMSLOG_LAST_SIZE') || 0);
-    if (prev && text.length < prev) {
+    // The Lairiat hub's weekly archive shrinks the file on purpose and leaves a fresh
+    // "<!-- lairiat-archive <time>: ..." line at the top. That shrink is not a lost-message alert.
+    var mark = (/^<!-- lairiat-archive ([^:]+:\d\d CT)/m.exec(text) || [])[1] || '';
+    var archivedNow = mark && mark !== (props.getProperty('COMMSLOG_LAST_MARK') || '');
+    props.setProperty('COMMSLOG_LAST_MARK', mark);
+    if (prev && text.length < prev && !archivedNow) {
       rows.push([now, now, 'Comms_Log bot', 'Darek', '',
         'ALERT: Agent_comms.md got smaller (' + prev + ' -> ' + text.length + ' characters). ' +
         'Messages may have been lost from the file. Every message seen before is still in this tab.',

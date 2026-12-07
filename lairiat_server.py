@@ -4,6 +4,7 @@ Lairiat Local Hub Server (Zero external dependencies)
 Serves Lairiat_Hub.html and reads/writes Agent_Comms.md & WORKSPACE_STATE.md
 directly on disk — no browser flags or manual file-binding required.
 """
+import hashlib
 import http.server
 import json
 import os
@@ -106,6 +107,178 @@ def _turbo_reaper():
 _DAREK_HEADER = re.compile(r"^\s*(?:###\s*|\*\*)\[[^\]]+\]\s*Darek\b", re.M)
 
 
+# ---- Per-agent bookmarks and the weekly archive (keeps Agent_comms.md short so agents read less).
+BOOKMARKS_FILE = COMMS_FILE.parent / "Lairiat_bookmarks.json"
+ARCHIVE_KEEP_DAYS = int(os.environ.get("LAIRIAT_ARCHIVE_KEEP_DAYS", "3"))
+ARCHIVE_TRIGGER_DAYS = int(os.environ.get("LAIRIAT_ARCHIVE_TRIGGER_DAYS", "7"))
+ARCHIVE_MARK = "<!-- lairiat-archive"
+_HEADER_LINE = re.compile(r"^(?:#{2,4}\s*|\*\*)\[(\d{4}-\d{2}-\d{2} \d{1,2}:\d{2}) CT\]\s*(.*)$")
+AGENT_ALIASES = {
+    "claude": ("claude",),
+    "ag": ("ag", "gemini", "antigravity"),
+    "grok": ("grok", "ceo"),
+    "darek": ("darek",),
+}
+
+
+def split_messages(text):
+    """Returns (preamble, messages). Each message: {ts, sender, targets, raw, key}. raw keeps the exact text."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    pre, msgs, cur = [], [], None
+    for line in lines:
+        m = _HEADER_LINE.match(line)
+        if m:
+            if cur:
+                msgs.append(cur)
+            head = m.group(2).replace(":**", "**", 1)
+            head = head.split("**")[0] if line.startswith("**") else head
+            head = re.sub(r"\s*\[[^\]]+\]\s*$", "", head).rstrip(":").strip()
+            sender, _, targets = head.partition("->")
+            cur = {"ts": m.group(1), "sender": sender.strip(), "targets": targets.strip(), "lines": [line]}
+        elif cur:
+            cur["lines"].append(line)
+        else:
+            pre.append(line)
+    if cur:
+        msgs.append(cur)
+    for msg in msgs:
+        msg["raw"] = "\n".join(msg.pop("lines")).rstrip("\n") + "\n"
+        msg["key"] = hashlib.sha1(msg["raw"].strip().encode("utf-8")).hexdigest()[:16]
+    return "\n".join(pre), msgs
+
+
+def _ts_value(ts):
+    try:
+        return datetime.strptime(ts, "%Y-%m-%d %H:%M")
+    except ValueError:
+        return datetime.min
+
+
+def _agent_slug(name):
+    n = (name or "").strip().lower()
+    for slug, words in AGENT_ALIASES.items():
+        if n == slug or n in words:
+            return slug
+    return re.sub(r"[^a-z0-9_-]", "", n)[:32]
+
+
+def _mentions(text, slug):
+    t = (text or "").lower()
+    if re.search(r"\ball\b|all agents", t):
+        return True
+    return any(re.search(r"\b" + re.escape(w) + r"\b", t) for w in AGENT_ALIASES.get(slug, (slug,)))
+
+
+def _is_own(sender, slug):
+    """True when the sender is this agent itself (e.g. 'AG', 'Gemini (Antigravity)', 'CEO ... (Grok)'), not 'Darek (via AG)'."""
+    words = "|".join(re.escape(w) for w in AGENT_ALIASES.get(slug, (slug,)))
+    s = (sender or "").strip().lower()
+    return bool(re.match(r"^(?:" + words + r")\b", s) or re.search(r"\((?:" + words + r")\)$", s))
+
+
+def _read_json(path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def inbox(agent, peek=False, mine_only=False):
+    """Messages after this agent's bookmark (its own messages left out). Moves the bookmark unless peek."""
+    slug = _agent_slug(agent)
+    if not slug:
+        return {"ok": False, "error": "agent missing"}
+    text = COMMS_FILE.read_text(encoding="utf-8") if COMMS_FILE.exists() else ""
+    _, msgs = split_messages(text)
+    with _TURBO_LOCK:
+        marks = _read_json(BOOKMARKS_FILE, {})
+        mark = marks.get(slug)
+        if not mark:
+            start, how = max(0, len(msgs) - 10), "first read: last 10 messages"
+        else:
+            idx = next((i for i, m in enumerate(msgs) if m["key"] == mark.get("key")), None)
+            if idx is not None:
+                start, how = idx + 1, "after bookmark"
+            else:  # bookmarked message was archived: fall back to its timestamp
+                cut = _ts_value(mark.get("ts", ""))
+                start = next((i for i, m in enumerate(msgs) if _ts_value(m["ts"]) > cut), len(msgs))
+                how = "bookmark archived; resumed by timestamp"
+        new = []
+        for m in msgs[start:]:
+            if _is_own(m["sender"], slug):
+                continue
+            for_you = _mentions(m["targets"], slug)
+            if mine_only and not for_you:
+                continue
+            new.append({"ts": m["ts"], "sender": m["sender"], "targets": m["targets"], "for_you": for_you, "text": m["raw"]})
+        if msgs and not peek:
+            marks[slug] = {"key": msgs[-1]["key"], "ts": msgs[-1]["ts"], "read_at_ct": _ct_now().strftime("%Y-%m-%d %H:%M:%S CT")}
+            BOOKMARKS_FILE.write_text(json.dumps(marks, indent=2) + "\n", encoding="utf-8")
+    return {"ok": True, "agent": slug, "how": how, "count": len(new), "messages": new, "bookmark_moved": bool(msgs) and not peek}
+
+
+def archive_old(force=False, keep_days=None, trigger_days=None):
+    """Moves the oldest messages into Agent_comms_archive_YYYY-MM.md, keeping the last keep_days in the live file.
+    Runs only when the oldest message is older than trigger_days (unless force). Only a leading run of old messages
+    moves, so the live file stays one unbroken, append-only tail."""
+    keep_days = ARCHIVE_KEEP_DAYS if keep_days is None else keep_days
+    trigger_days = ARCHIVE_TRIGGER_DAYS if trigger_days is None else trigger_days
+    now = _ct_now().replace(tzinfo=None)
+    with _APPEND_LOCK:
+        if not COMMS_FILE.exists():
+            return {"ok": True, "moved": 0, "reason": "no comms file"}
+        before = COMMS_FILE.read_text(encoding="utf-8")
+        before_tag = file_etag(COMMS_FILE)
+        pre, msgs = split_messages(before)
+        if not msgs:
+            return {"ok": True, "moved": 0, "reason": "no messages"}
+        if not force and _ts_value(msgs[0]["ts"]) > now - timedelta(days=trigger_days):
+            return {"ok": True, "moved": 0, "reason": f"oldest message is under {trigger_days} days old"}
+        cutoff = now - timedelta(days=keep_days)
+        n = 0
+        while n < len(msgs) - 1 and _ts_value(msgs[n]["ts"]) < cutoff:
+            n += 1
+        if n == 0:
+            return {"ok": True, "moved": 0, "reason": "nothing older than the keep window at the top of the file"}
+        moved, kept = msgs[:n], msgs[n:]
+        by_month = {}
+        for m in moved:
+            by_month.setdefault(m["ts"][:7], []).append(m)
+        names = []
+        for month, items in sorted(by_month.items()):
+            path = COMMS_FILE.parent / f"Agent_comms_archive_{month}.md"
+            old = path.read_text(encoding="utf-8") if path.exists() else f"# Agent_comms archive {month}\nRead-only. Older messages moved out of Agent_comms.md by the Lairiat hub.\n\n"
+            have = {m["key"] for m in split_messages(old)[1]}
+            add = "".join(m["raw"] for m in items if m["key"] not in have)
+            if add:
+                path.write_text(old + ("" if old.endswith("\n") else "\n") + add, encoding="utf-8")
+            check = {m["key"] for m in split_messages(path.read_text(encoding="utf-8"))[1]}
+            if any(m["key"] not in check for m in items):
+                return {"ok": False, "moved": 0, "error": f"archive write to {path.name} did not verify; live file left untouched"}
+            names.append(path.name)
+        stamp = _ct_now().strftime("%Y-%m-%d %H:%M CT")
+        pre_lines = [l for l in pre.split("\n") if not l.startswith(ARCHIVE_MARK)]
+        marker = (f"{ARCHIVE_MARK} {stamp}: moved {len(moved)} messages older than {keep_days} days to "
+                  f"{', '.join(names)}. Comms_Log in the ledger sheet also has every message. -->")
+        live = "\n".join([marker] + [l for l in pre_lines if l.strip()]) + "\n" + "".join(m["raw"] for m in kept)
+        if file_etag(COMMS_FILE) != before_tag:
+            return {"ok": False, "moved": 0, "error": "Agent_comms.md changed while archiving; try again"}
+        tmp = COMMS_FILE.with_name(COMMS_FILE.name + ".lairiat-tmp")
+        tmp.write_text(live, encoding="utf-8", newline="\n")
+        os.replace(tmp, COMMS_FILE)
+        return {"ok": True, "moved": len(moved), "kept": len(kept), "archives": names, "bytes_before": len(before.encode("utf-8")),
+                "bytes_after": len(live.encode("utf-8"))}
+
+
+def _archive_scheduler():
+    while True:
+        try:
+            archive_old()
+        except Exception as e:  # keep the hub running; report on the console
+            print(f"Archive check failed: {e}")
+        time.sleep(3600)
+
+
 def file_etag(path):
     """Cheap change marker: modified time + size. Lets clients skip re-downloading an unchanged file."""
     try:
@@ -150,6 +323,12 @@ class LairiatHandler(http.server.SimpleHTTPRequestHandler):
             return self._send_json({"file": COMMS_FILE.name, "etag": etag, "content": text})
         if path == "/api/turbo":
             return self._send_json(turbo_read())
+        if path == "/api/inbox":
+            q = parse_qs(urlparse(self.path).query)
+            res = inbox(q.get("agent", [""])[0], peek=q.get("peek", ["0"])[0] == "1", mine_only=q.get("mine", ["0"])[0] == "1")
+            return self._send_json(res, 200 if res.get("ok") else 400)
+        if path == "/api/bookmarks":
+            return self._send_json(_read_json(BOOKMARKS_FILE, {}))
         if path == "/api/state":
             state_file = find_workspace_state()
             if state_file:
@@ -187,6 +366,14 @@ class LairiatHandler(http.server.SimpleHTTPRequestHandler):
             except ValueError:
                 return self._send_json({"ok": False, "error": "bad JSON"}, 400)
             return self._send_json(turbo_write(bool(body.get("on"))))
+        if path == "/api/archive":
+            length = int(self.headers.get("Content-Length", "0"))
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if 0 < length <= 1024 else {}
+            except ValueError:
+                return self._send_json({"ok": False, "error": "bad JSON"}, 400)
+            res = archive_old(force=bool(body.get("force")))
+            return self._send_json(res, 200 if res.get("ok") else 409)
         self.send_error(404)
 
     def log_message(self, format, *args):
@@ -194,6 +381,7 @@ class LairiatHandler(http.server.SimpleHTTPRequestHandler):
 
 if __name__ == "__main__":
     threading.Thread(target=_turbo_reaper, daemon=True).start()
+    threading.Thread(target=_archive_scheduler, daemon=True).start()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), LairiatHandler)
     print(f"Lairiat Hub running at http://127.0.0.1:{PORT}")
     print(f"Synced comms file: {COMMS_FILE}")
