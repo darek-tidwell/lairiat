@@ -90,6 +90,8 @@
   .vmsg b { color:var(--text); font-weight:600; }
   .vlink { font-size:12px; padding:4px 10px; min-height:30px; margin-top:8px; }
   @media (max-width: 420px) { header .tabs button { padding:7px 9px; } }
+  #turboBtn { white-space:nowrap; }
+  #turboBtn.on { background:#9e6a03; border-color:#d29922; color:#fff; font-weight:700; }
   .empty { color:var(--muted); font-size:13px; padding:20px 4px; text-align:center; }
   @media (min-width: 900px) { #feed, #stateBox, #ventureBox, .chips, footer { padding-left:max(12px, calc(50% - 420px)); padding-right:max(12px, calc(50% - 420px)); } }
 </style>
@@ -104,6 +106,7 @@
     </div>
   </div>
   <div class="tabs">
+    <button id="turboBtn" title="Turbo: tell all agents to check every 15 s. Turns itself off after 1 hour with no activity from Darek.">⚡ Turbo</button>
     <button id="tabComms" class="active">Comms</button>
     <button id="tabVentures">Ventures</button>
     <button id="tabState">State</button>
@@ -251,6 +254,32 @@ var Api = IS_GAS ? {
 };
 var POLL_MS = IS_GAS ? 15000 : 3000;
 
+/* ===== Turbo mode (desktop hub only): shared flag in Lairiat_turbo.json next to Agent_comms.md ===== */
+var turbo = { active: false, until: 0 };
+var turboBtn = document.getElementById('turboBtn');
+function showTurbo(d) {
+  turbo.active = !!(d && d.active); turbo.until = (d && d.until_epoch) || 0;
+  var mins = Math.max(0, Math.ceil((turbo.until * 1000 - Date.now()) / 60000));
+  turboBtn.classList.toggle('on', turbo.active);
+  turboBtn.textContent = turbo.active ? '⚡ Turbo ' + mins + 'm' : '⚡ Turbo';
+  turboBtn.title = turbo.active
+    ? 'Turbo is ON until ' + (d.until_ct || '') + '. Every message from Darek resets the hour. Click to turn off.'
+    : 'Turbo: tell all agents to check every 15 s. Turns itself off after 1 hour with no activity from Darek.';
+}
+function pollTurbo() {
+  if (IS_GAS) return;
+  fetch('/api/turbo', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(showTurbo).catch(function () {});
+}
+if (IS_GAS) { turboBtn.style.display = 'none'; } else {
+  turboBtn.onclick = function () {
+    turboBtn.disabled = true;
+    fetch('/api/turbo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on: !turbo.active }) })
+      .then(function (r) { return r.json(); }).then(showTurbo)
+      .catch(function () { setStatus('Turbo switch failed', 'err'); })
+      .then(function () { turboBtn.disabled = false; });
+  };
+}
+
 /* ===== Rendering ===== */
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
   return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -342,6 +371,7 @@ function send() {
     targets: document.getElementById('to').value, item: document.getElementById('itemId').value.trim(), body: body });
   var btn = document.getElementById('sendBtn'); btn.disabled = true; setStatus('Sending…');
   Api.append(entry).then(function (d) {
+    pollTurbo();
     input.value = ''; state.etag = ''; applyComms(d); feed.scrollTop = feed.scrollHeight; setStatus('Sent', 'live');
   }).catch(function (e) { setStatus('Send failed: ' + (e && e.message || e), 'err'); })
     .then(function () { btn.disabled = false; });
@@ -525,8 +555,9 @@ document.getElementById('chips').addEventListener('click', function (e) {
 });
 document.getElementById('search').addEventListener('input', function (e) { state.q = e.target.value.trim(); render(false); });
 document.addEventListener('visibilitychange', function () { if (!document.hidden) poll(); });
-poll();
+poll(); pollTurbo();
 setInterval(poll, POLL_MS);
+setInterval(pollTurbo, 10000);
 </script>
 </body>
 </html>

@@ -69,6 +69,8 @@ class TestLairiatCrossPlatform(unittest.TestCase):
         env["LAIRIAT_PORT"] = str(port)
         comms_path = ROOT / "docs" / "Agent_Comms.md"
         original_comms = comms_path.read_text(encoding="utf-8")
+        turbo_path = ROOT / "docs" / "Lairiat_turbo.json"
+        turbo_existed = turbo_path.exists()
 
         proc = subprocess.Popen(
             [sys.executable, str(ROOT / "lairiat_server.py")],
@@ -124,6 +126,29 @@ class TestLairiatCrossPlatform(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError):
                 urllib.request.urlopen(bad, timeout=2)
 
+            # 2d. Turbo mode: off by default, on by button, Darek's messages keep it on, off by button
+            def turbo(on=None):
+                if on is None:
+                    r = urllib.request.urlopen(f"http://127.0.0.1:{port}/api/turbo", timeout=2)
+                else:
+                    r = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/api/turbo",
+                        data=json.dumps({"on": on}).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST"), timeout=2)
+                with r:
+                    return json.loads(r.read().decode("utf-8"))
+            self.assertFalse(turbo().get("active"))
+            on = turbo(True)
+            self.assertTrue(on.get("active"))
+            self.assertEqual(on.get("check_every_seconds"), 15)
+            self.assertGreater(on.get("until_epoch", 0), time.time() + 55 * 60)
+            self.assertTrue(turbo_path.exists())
+            darek = urllib.request.Request(f"http://127.0.0.1:{port}/api/comms",
+                data=json.dumps({"entry": "### [2026-12-06 18:30 CT] Darek -> All\nturbo test\n"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"}, method="POST")
+            urllib.request.urlopen(darek, timeout=2).close()
+            self.assertTrue(turbo().get("active"))
+            self.assertFalse(turbo(False).get("active"))
+            self.assertFalse(json.loads(turbo_path.read_text(encoding="utf-8")).get("active"))
+
             # 3. GET /api/state
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state", timeout=2) as r:
                 state_data = json.loads(r.read().decode("utf-8"))
@@ -136,6 +161,8 @@ class TestLairiatCrossPlatform(unittest.TestCase):
                 proc.kill()
             # Restore original clean Agent_Comms.md
             comms_path.write_text(original_comms, encoding="utf-8")
+            if not turbo_existed and turbo_path.exists():
+                turbo_path.unlink()
 
     def test_06_apps_script_display_values(self):
         gs = (ROOT / "apps_script" / "Lairiat_Sync.gs").read_text(encoding="utf-8")
