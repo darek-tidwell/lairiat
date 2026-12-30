@@ -1,0 +1,25 @@
+name: Lairiat 2 tests
+on:
+  push:
+    paths: ["v2/**", ".github/workflows/v2-tests.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  hub:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+        python: ["3.10", "3.13"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: v2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m unittest discover -s tests -v
