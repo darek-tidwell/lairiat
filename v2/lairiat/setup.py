@@ -1,0 +1,255 @@
+"""Connects the agents on this computer to the hub, and starts the hub at sign-in.
+
+It says what it will change and asks before each one. Files it edits are copied to <name>.lairiat-backup first,
+only Lairiat's own entries are touched, and `setup --undo` takes them out again.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from .config import atomic_write
+
+V2 = Path(__file__).resolve().parent.parent
+NAME = "lairiat"
+
+
+def home():
+    return Path(os.path.expanduser("~"))
+
+
+def command(agent):
+    return [sys.executable, str(V2), "mcp", "--agent", agent]
+
+
+class Problem(Exception):
+    pass
+
+
+# ---- settings files ----------------------------------------------------------------------------------------
+def load(path):
+    if not path.exists() or not path.read_text(encoding="utf-8-sig").strip():
+        return {}
+    try:
+        d = json.loads(path.read_text(encoding="utf-8-sig"))
+    except ValueError as e:
+        raise Problem(f"{path} isn't plain JSON ({e}), so it was left alone. See docs/CONNECT.md to add it by hand.")
+    if not isinstance(d, dict):
+        raise Problem(f"{path} isn't in the expected form, so it was left alone.")
+    return d
+
+
+def save(path, d):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    backup = path.with_name(path.name + ".lairiat-backup")
+    if path.exists() and not backup.exists():            # the first copy is the one from before Lairiat
+        shutil.copy2(path, backup)
+    if not atomic_write(path, json.dumps(d, indent=2, ensure_ascii=False) + "\n"):
+        raise Problem(f"{path} is open in another program. Close it and try again.")
+
+
+def run(program, *args):
+    exe = shutil.which(program)
+    if not exe:
+        raise Problem(f"{program} isn't installed on this account.")
+    flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    try:
+        return subprocess.run([exe, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=60, **flags)
+    except subprocess.TimeoutExpired:
+        raise Problem(f"{program} didn't answer within a minute.")
+
+
+def must(r):
+    if r.returncode:
+        raise Problem((r.stderr.strip() or r.stdout.strip() or f"It stopped with code {r.returncode}.")[-300:])
+
+
+# ---- one class per change ----------------------------------------------------------------------------------
+class ByCommand:
+    """Claude Code and Grok Build keep their own list of servers, and have a command that edits it. The list is only read
+    here: asking the program for it would start every server on it.
+
+    Grok Build also reads Claude Code's list. Its own entry has to exist and have the same name, or it would come in as Claude.
+    """
+    def __init__(self, agent, program, label, scope=()):
+        self.agent, self.program, self.label, self.scope = agent, program, label, list(scope)
+        self.what = f"Connect {label} (runs \"{program} mcp add\")"
+
+    def available(self):
+        return bool(shutil.which(self.program))
+
+    def current(self):
+        """'same', 'other' (an entry from another folder or Python), or ''."""
+        if self.agent == "claude":
+            base = os.environ.get("CLAUDE_CONFIG_DIR")
+            e = (load((Path(base) if base else home()) / ".claude.json").get("mcpServers") or {}).get(NAME)
+            return "" if not e else "same" if [e.get("command"), *(e.get("args") or [])] == command(self.agent) else "other"
+        path = home() / ".grok" / "config.toml"
+        text = path.read_text(encoding="utf-8-sig", errors="replace") if path.exists() else ""
+        m = re.search(r'^\s*\[mcp_servers\.(?:%s|"%s")\](.*?)(?=^\s*\[(?!\s*["\'])|\Z)' % (NAME, NAME), text, re.M | re.S)
+        if not m:
+            return ""
+        return "same" if all(c in m[1] or c.replace("\\", "\\\\") in m[1] for c in command(self.agent)) else "other"
+
+    def done(self):
+        return self.current() == "same"
+
+    def do(self):
+        if self.current() == "other":
+            self.undo()
+        must(run(self.program, "mcp", "add", *self.scope, NAME, "--", *command(self.agent)))
+        if not self.done():
+            raise Problem(f"{self.program} said it was added, but the entry isn't where Lairiat expects it. Check with: {self.program} mcp list")
+
+    def undo(self):
+        if self.current():
+            must(run(self.program, "mcp", "remove", *self.scope, NAME))
+
+
+class ClaudeHooks:
+    label, what = "Claude Code", "Let Claude Code pick up waiting requests as it starts and before it goes idle (~/.claude/settings.json)"
+
+    def path(self):
+        return Path(os.environ.get("CLAUDE_CONFIG_DIR") or home() / ".claude") / "settings.json"
+
+    def available(self):
+        return bool(shutil.which("claude"))
+
+    @staticmethod
+    def ours(hook):
+        a = hook.get("args") if isinstance(hook, dict) else None
+        return isinstance(a, list) and len(a) >= 3 and a[1] == "hook" and Path(str(a[0])) == V2
+
+    def done(self):
+        hooks = load(self.path()).get("hooks") or {}
+        return all(any(self.ours(h) for g in hooks.get(e) or [] for h in g.get("hooks") or []) for e in ("SessionStart", "Stop"))
+
+    def do(self):
+        d = self.without(load(self.path()))
+        for event, moment in (("SessionStart", "start"), ("Stop", "stop")):
+            d.setdefault("hooks", {}).setdefault(event, []).append(
+                {"hooks": [{"type": "command", "command": sys.executable, "args": [str(V2), "hook", moment], "timeout": 15}]})
+        save(self.path(), d)
+
+    def without(self, d):
+        hooks = d.get("hooks") or {}
+        for event in ("SessionStart", "Stop"):
+            kept = []
+            for g in hooks.get(event) or []:
+                left = [h for h in g.get("hooks") or [] if not self.ours(h)]
+                if left or not g.get("hooks"):
+                    kept.append({**g, "hooks": left} if "hooks" in g else g)
+            if kept:
+                hooks[event] = kept
+            else:
+                hooks.pop(event, None)
+        if not hooks:
+            d.pop("hooks", None)
+        return d
+
+    def undo(self):
+        save(self.path(), self.without(load(self.path())))
+
+
+class Antigravity:
+    label, what = "Antigravity (Gemini)", "Connect Antigravity (~/.gemini/config/mcp_config.json)"
+
+    def path(self):
+        return home() / ".gemini" / "config" / "mcp_config.json"
+
+    def available(self):
+        return bool(shutil.which("agy")) or self.path().parent.exists()
+
+    def entry(self):
+        c = command("gemini")
+        return {"command": c[0], "args": c[1:]}
+
+    def done(self):
+        return (load(self.path()).get("mcpServers") or {}).get(NAME) == self.entry()
+
+    def do(self):
+        d = load(self.path())
+        d.setdefault("mcpServers", {})[NAME] = self.entry()
+        save(self.path(), d)
+
+    def undo(self):
+        d = load(self.path())
+        if (d.get("mcpServers") or {}).pop(NAME, None):
+            save(self.path(), d)
+
+
+class AtSignIn:
+    label, what = "Windows", "Start the hub when you sign in, in a minimized window"
+
+    def path(self):
+        return Path(os.environ["APPDATA"]) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Lairiat hub.cmd"
+
+    def available(self):
+        return os.name == "nt" and bool(os.environ.get("APPDATA"))
+
+    def text(self):
+        exe, v2 = (str(p).replace("%", "%%") for p in (sys.executable, V2))
+        return f"@echo off\r\nchcp 65001 >nul\r\nstart \"Lairiat hub\" /min \"{exe}\" \"{v2}\" serve\r\n"
+
+    def done(self):
+        return self.path().exists() and self.path().read_bytes() == self.text().encode("utf-8")
+
+    def do(self):
+        self.path().parent.mkdir(parents=True, exist_ok=True)
+        self.path().write_bytes(self.text().encode("utf-8"))
+
+    def undo(self):
+        self.path().unlink(missing_ok=True)
+
+
+def steps():
+    return [ByCommand("claude", "claude", "Claude Code", ("--scope", "user")), ClaudeHooks(), Antigravity(),
+            ByCommand("grok", "grok", "Grok Build", ("--scope", "user")), AtSignIn()]
+
+
+def state(step):
+    """'on', 'off', 'missing', or the reason it couldn't be read."""
+    try:
+        return "missing" if not step.available() else "on" if step.done() else "off"
+    except (Problem, OSError) as e:
+        return str(e)
+
+
+def main(yes=False, undo=False, ask=input, out=print):
+    failed = missing = 0
+    for s in steps():
+        now = state(s)
+        if now == "missing":
+            if s.label != "Windows":
+                out(f"-  {s.label} isn't installed on this account. Skipped.")
+                missing += 1
+            continue
+        if now == ("off" if undo else "on"):
+            out(f"ok {s.what}: already {'off' if undo else 'done'}.")
+            continue
+        if now not in ("on", "off"):
+            out(f"!  {s.what}: {now}")
+            failed += 1
+            continue
+        q = f"{'Take out: ' if undo else ''}{s.what}? [y/N] "
+        if not yes:
+            try:
+                if ask(q).strip().lower() not in ("y", "yes"):
+                    out("   Skipped.")
+                    continue
+            except EOFError:
+                out("\nNobody answered, so nothing more was changed.")
+                return 1
+        try:
+            s.undo() if undo else s.do()
+            out(f"ok {s.what}: {'taken out' if undo else 'done'}.")
+        except (Problem, OSError) as e:
+            out(f"!  {s.what}: {e}")
+            failed += 1
+    if not undo and not failed:
+        out("\nClose and reopen any agent that was already running, so it notices the change.")
+    return 1 if failed else 0

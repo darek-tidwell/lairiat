@@ -9,11 +9,12 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from lairiat import importer                                  # noqa: E402
+from lairiat import importer, setup                                  # noqa: E402
 from lairiat.client import Client, HubDown, HubError           # noqa: E402
 from lairiat.config import Config                              # noqa: E402
 from lairiat.mcp import Shim                                   # noqa: E402
@@ -383,6 +384,15 @@ class Mcp(Base):
                   wait=lambda o: any(x.get("id") == 4 for x in o))
         self.assertEqual(self.st._ask(m["seq"], "claude")["state"], "done")
 
+    def test_another_agent_cannot_come_in_as_claude(self):
+        m = self.st.post("you", ["claude"], "for claude only", kind="ask")
+        out = self.talk([{"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "grok-build"}}},
+                         {"id": 2, "method": "tools/call", "params": {"name": "hub_wait", "arguments": {}}}],
+                        wait=lambda o: any(x.get("id") == 2 for x in o))
+        self.assertTrue(out[-1]["result"]["isError"])
+        self.assertNotIn("for claude only", json.dumps(out))
+        self.assertEqual(self.st._ask(m["seq"], "claude")["state"], "waiting")
+
     def test_channel_pushes_into_an_open_session(self):
         self.st.post("you", ["claude"], "pushed", kind="ask")
         out = self.talk([self.INIT, {"method": "notifications/initialized"}], channel=True,
@@ -417,6 +427,77 @@ class CommandLine(Base):
         self.hub.stop()
         r = self.run_it("hook", "stop", stdin="{}")
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+
+
+class Setup(unittest.TestCase):
+    """Runs against an empty home folder and stand-ins for `claude` and `grok` that keep their lists where the real ones do."""
+    def setUp(self):
+        t = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(t.cleanup)
+        self.home, bin_ = Path(t.name) / "home", Path(t.name) / "bin"
+        self.home.mkdir(), bin_.mkdir()
+        fake_cli = Path(__file__).with_name("fake_cli.py")
+        for n in ("claude", "grok"):
+            if os.name == "nt":
+                (bin_ / f"{n}.cmd").write_text(f'@"{sys.executable}" "{fake_cli}" {n} %*\r\n')
+            else:
+                (bin_ / n).write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake_cli}" {n} "$@"\n')
+                (bin_ / n).chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+        env.update(HOME=str(self.home), USERPROFILE=str(self.home), APPDATA=str(self.home / "AppData"), PATH=str(bin_) + os.pathsep + env["PATH"])
+        p = unittest.mock.patch.dict(os.environ, env, clear=True)
+        p.start()
+        self.addCleanup(p.stop)
+        (self.home / ".gemini" / "config").mkdir(parents=True)
+
+    def go(self, answers=None, **kw):
+        out = []
+        it = iter(answers or [])
+        code = setup.main(ask=lambda q: next(it), out=out.append, yes=answers is None, **kw)
+        return code, "\n".join(out)
+
+    def test_everything_connects_once_keeps_what_was_there_and_comes_out_again(self):
+        mine = {"model": "x", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}}
+        settings, gemini = self.home / ".claude" / "settings.json", self.home / ".gemini" / "config" / "mcp_config.json"
+        settings.parent.mkdir()
+        settings.write_text(json.dumps(mine), encoding="utf-8")
+        gemini.write_text('{"mcpServers": {"other": {"command": "x"}}}', encoding="utf-8")
+        code, out = self.go()
+        self.assertEqual(code, 0, out)
+        on = [s for s in setup.steps() if s.available()]
+        self.assertEqual([setup.state(s) for s in on], ["on"] * len(on))
+        self.assertGreaterEqual(len(on), 5 if os.name == "nt" else 4)
+        after = settings.read_text(encoding="utf-8")
+        self.assertIn('"mine"', after)
+        self.go()
+        self.assertEqual(settings.read_text(encoding="utf-8"), after)         # a second run changes nothing
+        self.assertEqual(set(json.loads(gemini.read_text(encoding="utf-8"))["mcpServers"]), {"other", "lairiat"})
+        self.assertIn("grok", (self.home / ".grok" / "config.toml").read_text(encoding="utf-8"))
+        code, out = self.go(undo=True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(settings.read_text(encoding="utf-8")), mine)
+        self.assertEqual([setup.state(s) for s in on], ["off"] * len(on))
+
+    def test_nothing_changes_without_a_yes(self):
+        before = sorted(self.home.rglob("*"))
+        self.go(answers=["", "n", "no", "", ""])
+        self.assertEqual(sorted(self.home.rglob("*")), before)
+
+    def test_an_entry_from_an_old_folder_is_replaced(self):
+        subprocess.run([setup.shutil.which("claude"), "mcp", "add", "--scope", "user", "lairiat", "--", "python", "old"], check=True)
+        s = setup.steps()[0]
+        self.assertEqual(setup.state(s), "off")
+        s.do()
+        self.assertEqual(setup.state(s), "on")
+
+    def test_a_settings_file_it_cannot_read_is_left_alone(self):
+        settings = self.home / ".claude" / "settings.json"
+        settings.parent.mkdir()
+        settings.write_text("{ // a comment\n}", encoding="utf-8")
+        code, out = self.go()
+        self.assertEqual(code, 1)
+        self.assertIn("left alone", out)
+        self.assertEqual(settings.read_text(encoding="utf-8"), "{ // a comment\n}")
 
 
 class Webhook(Base):

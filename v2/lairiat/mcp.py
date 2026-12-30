@@ -46,11 +46,23 @@ INSTRUCTIONS = ("Lairiat is a hub on this computer shared by one person ('you' i
                 "sending, posting, paying, deleting or publishing. ")
 
 
+FAMILY = {"claude": "claude", "grok": "grok", "antigravity": "gemini", "gemini": "gemini"}
+
+
+def mixed_up(agent, client):
+    """Grok Build also loads the servers in Claude Code's settings, and would then speak here as Claude."""
+    is_ = next((a for word, a in FAMILY.items() if word in str(client).lower()), agent)
+    if agent in FAMILY.values() and is_ != agent:
+        return (f"This connection was set up for {agent}, but {client} opened it, so Lairiat won't pass messages under the wrong name. "
+                "Run \"Connect agents\" in the Lairiat folder to give it its own.")
+
+
 class Shim:
     def __init__(self, client, channel=False, inp=None, out=None):
         self.c, self.channel = client, channel
         self.inp, self.out = inp or sys.stdin.buffer, out or sys.stdout.buffer
         self.lock, self.done = threading.Lock(), threading.Event()
+        self.wrong = None
 
     def write(self, obj):
         with self.lock:
@@ -75,14 +87,15 @@ class Shim:
 
     def handle(self, m):
         method, p, mid = m["method"], m.get("params") or {}, m.get("id")
-        if method == "notifications/initialized" and self.channel:
+        if method == "notifications/initialized" and self.channel and not self.wrong:
             threading.Thread(target=self.push, daemon=True).start()
         if mid is None:
             return
         if method == "initialize":
             want = p.get("protocolVersion")
             caps = {"tools": {}}
-            text = INSTRUCTIONS
+            self.wrong = mixed_up(self.c.name, (p.get("clientInfo") or {}).get("name") or "")
+            text = self.wrong or INSTRUCTIONS
             if self.channel:
                 caps["experimental"] = {"claude/channel": {}}
                 text += ('New requests arrive as <channel source="lairiat" request="..." from="...">. Call hub_claim with that number first, '
@@ -105,6 +118,8 @@ class Shim:
 
     def tool(self, name, a):
         c = self.c
+        if self.wrong:
+            raise ValueError(self.wrong)
         if name == "hub_wait":
             d = c.wait(max(1, min(int(a.get("timeout_seconds") or 50), 240)), how="mcp")
             return d.get("brief") or "Nothing yet. Call hub_wait again to keep listening."
@@ -143,6 +158,8 @@ class Shim:
 
     def beat(self):
         while not self.done.wait(20):
+            if self.wrong:
+                return
             try:
                 self.c.call("POST", "/api/beat", body={"how": "channel" if self.channel else "mcp"})
             except (HubDown, HubError):

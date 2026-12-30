@@ -12,7 +12,7 @@ from .client import Client, HubDown, HubError
 
 def main(agent, moment):
     try:
-        given = json.loads(sys.stdin.read() or "{}")
+        given = json.loads(sys.stdin.read().lstrip("\ufeff") or "{}")
     except ValueError:
         given = {}
     try:

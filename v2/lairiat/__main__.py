@@ -1,4 +1,4 @@
-"""python -m lairiat [serve | send | reply | wait | mcp | hook | key | import | check]"""
+"""python -m lairiat [serve | setup | check | send | reply | wait | mcp | hook | key | import]"""
 import argparse
 import json
 import shutil
@@ -50,10 +50,14 @@ def check(a):
         w = v.get("wake") or {}
         exe = (w.get("argv") or ["?"])[0]
         print(f"{n:10} {exe:8} {'found at ' + shutil.which(exe) if shutil.which(exe) else 'not found':50} wake {'on' if w.get('enabled') else 'off'}")
+    from . import setup
+    print("\nSetup (python v2 setup):")
+    for s in setup.steps():
+        print(f"  {setup.state(s):8} {s.what}")
 
 
 def main():
-    for s in (sys.stdout, sys.stderr):
+    for s in (sys.stdin, sys.stdout, sys.stderr):        # on Windows a pipe is read in the old code page unless told otherwise
         if hasattr(s, "reconfigure"):
             s.reconfigure(encoding="utf-8", errors="replace")
     p = argparse.ArgumentParser(prog="lairiat", description=__doc__)
@@ -85,6 +89,9 @@ def main():
     s = sub.add_parser("import", help="copy an old Agent_comms.md into the log (stop the hub first)")
     s.add_argument("file")
     s.add_argument("--me", required=True, help="the names you signed with in the old file, separated by commas")
+    s = sub.add_parser("setup", help="connect the agents on this computer, asking before each change")
+    s.add_argument("--yes", action="store_true", help="don't ask, make every change")
+    s.add_argument("--undo", action="store_true", help="take Lairiat's entries out again")
     sub.add_parser("check", help="show what is set up on this computer")
     a = p.parse_args()
 
@@ -94,6 +101,9 @@ def main():
         return serve(a)
     if a.cmd == "check":
         return check(a)
+    if a.cmd == "setup":
+        from .setup import main as run
+        raise SystemExit(run(a.yes, a.undo))
     if a.cmd == "mcp":
         from .mcp import main as run
         return run(a.agent, a.channel)
@@ -123,7 +133,7 @@ def main():
             d = c.wait(max(0, a.seconds))
             print(d.get("brief") or "Nothing yet.")
             raise SystemExit(0 if d["requests"] else 3)
-        text = sys.stdin.read() if a.text == "-" else a.text
+        text = sys.stdin.read().lstrip("\ufeff") if a.text == "-" else a.text
         m = c.send(a.to, text, kind="ask" if a.ask else "message", project=a.project, door="cli") if a.cmd == "send" \
             else c.send([], text, reply_to=a.request, kind="result", door="cli")
         print(f"Posted as message {m['seq']}.")

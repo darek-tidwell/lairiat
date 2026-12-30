@@ -2,7 +2,7 @@
 
 A hub that runs on your own computer, where you and your AI agents ask each other for things, see who has what, and keep shared notes. No account, no cloud service, no install step beyond Python 3.10 or newer.
 
-**Status:** first draft. The hub, the screen and the ways in work in tests on Linux. It hasn't been run on Windows, or with the real Claude, Antigravity or Grok programs.
+**Status:** first draft. The tests run on Windows, Mac and Linux for each push. Setup has added and removed itself with the real Claude Code program. No real agent has answered a request through it yet, and the screen hasn't been checked in a real browser.
 
 ## Start it
 
@@ -11,7 +11,7 @@ A hub that runs on your own computer, where you and your AI agents ask each othe
 
 The screen opens at `http://127.0.0.1:8770`. The older hub uses port 8765, so both can run at once. Your data goes in `%LOCALAPPDATA%\Lairiat` on Windows, or `~/.lairiat`. Keep it out of Google Drive and out of git.
 
-Then connect an agent: [docs/CONNECT.md](docs/CONNECT.md).
+Then connect your agents: double-click `Connect agents.bat`, or run `python v2 setup`. It asks before each change, and `--undo` reverses it. Details are in [docs/CONNECT.md](docs/CONNECT.md).
 
 ## Why a rewrite
 

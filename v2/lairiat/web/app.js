@@ -230,6 +230,7 @@ async function drawAgents() {
     return h('div.crewcard', {}, loop(a.name, mood(a)), h('div', {}, h('h3', {}, a.label), h('p', {}, condition(a)),
       h('p', {}, took.length ? ['Usually answers in ', h('b', {}, span(took[Math.floor(took.length / 2)])), `, from ${took.length} request${took.length > 1 ? 's' : ''}`] : 'No answers yet'),
       h('p', {class: a.program && !a.found ? 'bad' : null}, a.program ? (a.found ? `Lairiat can start “${a.program}” on this computer.` : `“${a.program}” isn’t installed on this account, so Lairiat can’t wake it.`) : 'No program set, so it can’t be woken.'),
+      live(a) || a.last ? null : h('p', {}, 'It hasn’t connected since Lairiat started. To set it up, open “Connect agents” in the Lairiat folder.'),
       a.last_run ? h('p', {class: a.last_run.ok ? null : 'bad'}, a.last_run.ok ? `Last wake-up ${clock(a.last_run.at)}, ${a.last_run.seconds}s` : `Last wake-up failed: ${a.last_run.note}`) : null),
       h('label.switch', {}, wakeBox(a, say), h('i'), 'Wake when asked'),
       waiting.length ? h('div.row', {}, h('button', {type: 'button', onclick: async e => { const b = e.target; try { copy((await api('GET', `/api/brief?agent=${a.name}`)).brief, b); } catch (x) { say.textContent = x.message; } }}, 'Copy its requests'),

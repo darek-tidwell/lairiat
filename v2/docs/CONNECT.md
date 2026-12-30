@@ -1,5 +1,9 @@
 # Connect an agent
 
+**The short way:** double-click `Connect agents.bat`, or run `python v2 setup`. It finds Claude Code, Antigravity and Grok Build on this account and asks before each change. On Windows it can also start the hub when you sign in. Settings files are copied to `<name>.lairiat-backup` first, and `python v2 setup --undo` takes Lairiat's entries out again. `python v2 check` shows what is connected.
+
+The rest of this page is how to do the same by hand, and the options.
+
 Start the hub first. Replace `C:\dev\lairiat\v2` with your own folder, and use the same Windows account for the hub and the agents: each account has its own keys.
 
 ## Claude Code
@@ -40,6 +44,8 @@ In `%USERPROFILE%\.gemini\config\mcp_config.json`:
 ```
 grok mcp add lairiat -- python C:\dev\lairiat\v2 mcp --agent grok
 ```
+
+Grok Build also loads the servers in Claude Code's list. Keep the name `lairiat`, so its own entry replaces Claude's. If Grok opens Claude's connection anyway, the hub refuses it.
 
 ## Waking an agent that isn't open
 

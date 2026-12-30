@@ -23,3 +23,39 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m unittest discover -s tests -v
+
+  windows-start:
+    # The two things a person double-clicks, and the sign-in starter, on a clean Windows account.
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: v2
+        shell: pwsh
+    env:
+      BROWSER: "cmd /c rem %s"      # the start file opens the screen; nobody is here to look at it
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Start Lairiat.bat
+        run: |
+          "" | Set-Content none.txt
+          $p = Start-Process -FilePath "$PWD\Start Lairiat.bat" -RedirectStandardInput none.txt -RedirectStandardOutput start.txt -PassThru
+          $r = Invoke-RestMethod http://127.0.0.1:8770/api/health -MaximumRetryCount 20 -RetryIntervalSec 1
+          if ($r.app -ne "lairiat") { throw "The hub didn't start" }
+          Get-Content start.txt
+          taskkill /PID $p.Id /T /F
+      - name: Connect agents.bat and the sign-in starter
+        run: |
+          $starter = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\Lairiat hub.cmd"
+          "y" | cmd /c "Connect agents.bat"
+          if (-not (Test-Path $starter)) { throw "The sign-in starter wasn't written" }
+          Get-Content $starter
+          Start-Process -FilePath $starter
+          $r = Invoke-RestMethod http://127.0.0.1:8770/api/health -MaximumRetryCount 20 -RetryIntervalSec 1
+          if ($r.app -ne "lairiat") { throw "The hub didn't start" }
+          python . check
+          python . setup --undo --yes
+          if (Test-Path $starter) { throw "Undo left the starter behind" }
