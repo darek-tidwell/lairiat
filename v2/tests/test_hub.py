@@ -290,7 +290,7 @@ class Files(Base):
         for i in range(131):
             self.st.post("you", [], f"r{i}")
         ring = self.cfg.bridge / "out" / "ring"
-        until(lambda: (ring / "002.json").exists() and json.loads((ring / "002.json").read_text(encoding="utf-8"))["seq"] == 130)
+        until(lambda: json.loads((ring / "003.json").read_text(encoding="utf-8"))["seq"] == 131 if (ring / "003.json").exists() else False)      # the last one
         self.assertEqual(len(list(ring.glob("*.json"))), 128)
         self.assertEqual(json.loads(hb.read_text())["state"], "ok")
 

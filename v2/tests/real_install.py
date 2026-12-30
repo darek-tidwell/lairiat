@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from lairiat.config import Config, which      # noqa: E402
 from lairiat.server import Hub                # noqa: E402
 
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 agent = sys.argv[1]
 hub = Hub(Config())
 port = hub.start(0)

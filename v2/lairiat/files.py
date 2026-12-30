@@ -55,7 +55,7 @@ class FileDoor:
     def __init__(self, hub):
         self.hub, self.root = hub, hub.cfg.bridge
         self.inp, self.out = self.root / "in", self.root / "out"
-        self._stop, self._fails, self._dirty = threading.Event(), {}, True
+        self._stop, self._fails, self._again = threading.Event(), {}, False
         self.error = ""
 
     def stop(self):
@@ -79,8 +79,8 @@ class FileDoor:
                 self.scan()
                 if self.hub.store.closed:
                     return
-                if self.hub.store.ticks != last_tick:
-                    last_tick = self.hub.store.ticks
+                if self.hub.store.ticks != last_tick or self._again:
+                    last_tick, self._again = self.hub.store.ticks, False
                     self.publish()
                 if time.monotonic() - beat >= BEAT_SECONDS:
                     beat = time.monotonic()
@@ -149,7 +149,9 @@ class FileDoor:
                     f"Write it under a .tmp name and rename it.\n\n")
             self._write(self.out / a / "INBOX.md", head + (st.brief(a, asks) if asks else "Nothing is waiting for you.\n"), ignore=1)
         for m in st.messages(limit=RING, after=max(getattr(self, "_ringed", 0), top - RING)):
-            atomic_write(self.out / "ring" / f"{m['seq'] % RING:03d}.json", json.dumps(m, ensure_ascii=False, indent=1) + "\n")
+            if not atomic_write(self.out / "ring" / f"{m['seq'] % RING:03d}.json", json.dumps(m, ensure_ascii=False, indent=1) + "\n"):
+                self._again = True                    # a reader has it open: write it on the next pass, not never
+                break
             self._ringed = m["seq"]
         for p in st.memory_list():
             if getattr(self, "_mem", {}).get(p["path"]) != p["version"]:

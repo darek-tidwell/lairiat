@@ -56,9 +56,11 @@ class Installer:
         log = self.hub.cfg.data / f"install-{agent}.log"
         try:
             flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+            # Started from PowerShell 7, the hub hands on a module path that hides Get-FileHash from Windows PowerShell.
+            env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
             with open(log, "wb") as out:
                 r = subprocess.run(argv(agent), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, timeout=LIMIT_SECONDS,
-                                   cwd=os.path.expanduser("~"), **flags)
+                                   cwd=os.path.expanduser("~"), env=env, **flags)
             for _ in range(10):                          # the maker's installer can finish a moment after its first window
                 if which(PROGRAMS[agent]["program"]):
                     break
