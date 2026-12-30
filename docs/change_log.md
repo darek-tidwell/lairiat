@@ -4,6 +4,9 @@
 ---
 
 ## Entries (Newest First)
+- **v2.0.0a1 | Local-only rewrite, draft | 2026-12-30 (Claude) | New hub in `v2/`**
+  - One local process with a SQLite log, live screen, MCP, file, hook and webhook doors, tracked requests, versioned shared memory and optional wake-ups (off by default). Port 8770, so the first hub on 8765 is unaffected. No file of the first version changed except this log and a pointer in the README.
+
 - **v1.3.0 | Ventures view | 2026-12-05 (Claude, LAI-01) | One card per venture in the hub**
   - `Lairiat_Hub.html`: new **Ventures** tab. Each card shows the venture's Current_State line, open / overdue / next-due counts, its next 3 tasks (overdue first) and its 2 newest messages, built from `WORKSPACE_STATE.md` plus the live comms feed. Related prefixes share a card (`VENTURE_GROUPS`). "Open messages" jumps to Comms filtered by that prefix. Works on phone and desktop.
   - Phone hub: re-paste `Lairiat_Hub.html` into the Apps Script `Lairiat_Hub` file to get the new tab.

@@ -1,0 +1,474 @@
+"""python -m unittest discover -s tests    (from the v2 folder; nothing to install)"""
+import http.client
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from lairiat import importer                                  # noqa: E402
+from lairiat.client import Client, HubDown, HubError           # noqa: E402
+from lairiat.config import Config                              # noqa: E402
+from lairiat.mcp import Shim                                   # noqa: E402
+from lairiat.server import Hub                                 # noqa: E402
+from lairiat.store import Refused, Store                       # noqa: E402
+
+FAKE = str(Path(__file__).with_name("fake_agent.py"))
+
+
+def until(fn, seconds=8, every=0.02):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        v = fn()
+        if v:
+            return v
+        time.sleep(every)
+    raise AssertionError("timed out waiting for: " + getattr(fn, "__name__", "condition"))
+
+
+class Base(unittest.TestCase):
+    overrides = {}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = Config(self.tmp.name, self.overrides)
+        self.hub = Hub(self.cfg)
+        self.port = self.hub.start(0)
+        self.cfg.values["port"] = self.port
+        self.addCleanup(self.hub.stop)
+        self.st = self.hub.store
+        self.claude, self.grok = Client("claude", self.cfg), Client("grok", self.cfg)
+
+    def http(self, method, path, body=None, **headers):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request(method, path, json.dumps(body) if body is not None else None, {k.replace("_", "-"): v for k, v in headers.items()})
+        r = c.getresponse()
+        raw = r.read()
+        c.close()
+        return r, raw
+
+    def screen(self, method, path, body=None):
+        r, raw = self.http(method, path, body, Cookie=f"lairiat_{self.port}={self.cfg.key('you')}", X_Lairiat="1")
+        return r.status, json.loads(raw)
+
+
+class Talking(Base):
+    def test_request_reaches_a_waiting_agent_quickly_and_closes(self):
+        times = []
+        for i in range(20):
+            got = {}
+            t = threading.Thread(target=lambda: got.update(self.claude.wait(5), at=time.perf_counter()))
+            t.start()
+            until(lambda: self.st.presence["claude"]["waiting"])
+            sent = time.perf_counter()
+            _, m = self.screen("POST", "/api/messages", {"to": ["claude"], "body": f"ping {i}", "kind": "ask"})
+            t.join(5)
+            times.append(got["at"] - sent)
+            self.assertEqual([a["seq"] for a in got["requests"]], [m["seq"]])
+            self.assertIn(f"ping {i}", got["brief"])
+            self.claude.send([], "pong", reply_to=m["seq"], kind="result")
+            self.assertEqual(self.st._ask(m["seq"], "claude")["state"], "done")
+        times.sort()
+        print(f"\n  handover to a waiting agent: median {times[10] * 1000:.1f} ms, slowest {times[-1] * 1000:.1f} ms")
+        self.assertLess(times[10], 0.25)
+
+    def test_progress_note_keeps_the_request_open(self):
+        m = self.st.post("you", ["claude"], "long job", kind="ask")
+        self.claude.wait(1)
+        self.claude.send([], "halfway", reply_to=m["seq"], closes=False)
+        self.assertEqual(self.st._ask(m["seq"], "claude")["state"], "working")
+
+    def test_everyone_means_each_agent_and_each_answers_alone(self):
+        m = self.st.post("you", "all", "who is here?", kind="ask")
+        self.grok.send([], "me", reply_to=m["seq"])
+        self.assertEqual({a["agent"]: a["state"] for a in self.st.asks(open_only=False)}, {"claude": "waiting", "gemini": "waiting", "grok": "done"})
+
+    def test_same_send_twice_is_one_message(self):
+        a = self.claude.send("you", "hello", client_id="x1")
+        self.assertEqual(self.claude.send("you", "hello", client_id="x1")["seq"], a["seq"])
+        self.assertEqual(len(self.st.messages()), 1)
+
+    def test_agents_passing_work_in_circles_are_stopped(self):
+        last, who = self.st.post("you", ["claude"], "start", kind="ask"), ["claude", "grok"]
+        with self.assertRaises(Refused) as e:
+            for i in range(20):
+                last = self.st.post(who[i % 2], [who[(i + 1) % 2]], "your turn", kind="ask", reply_to=last["seq"])
+        self.assertEqual(e.exception.status, 409)
+        self.assertLess(len(self.st.messages()), 9)
+
+    def test_bookmark_returns_only_new_messages(self):
+        for i in range(3):
+            self.st.post("you", ["claude"], f"m{i}")
+        self.assertEqual(len(self.claude.call("GET", "/api/unread")["messages"]), 3)
+        self.st.post("you", [], "m3")
+        self.assertEqual([m["body"] for m in self.claude.call("GET", "/api/unread")["messages"]], ["m3"])
+
+    def test_search_treats_wildcards_as_text(self):
+        self.st.post("you", [], "50% off")
+        self.st.post("you", [], "nothing")
+        self.assertEqual(len(self.st.messages(q="0%")), 1)
+
+
+class Recovery(Base):
+    overrides = {"lease_minutes": 0.0005, "max_attempts": 2}
+
+    def test_silent_agent_loses_the_request_then_it_turns_stuck(self):
+        m = self.st.post("you", ["claude"], "work", kind="ask")
+        for want in ("waiting", "stuck"):
+            self.st.wait("claude", 0, claim=True)
+            time.sleep(0.05)
+            self.st.sweep()
+            self.assertEqual(self.st._ask(m["seq"], "claude")["state"], want)
+        self.assertIn("never answered", self.st._ask(m["seq"], "claude")["note"])
+
+    def test_history_and_open_requests_survive_a_restart(self):
+        m = self.st.post("you", ["grok"], "keep me", kind="ask")
+        self.hub.stop()
+        again = Store(self.cfg.data / "lairiat.db", self.cfg.agents)
+        self.assertEqual(again.asks("grok")[0]["body"], "keep me")
+        self.assertEqual(again.top(), m["seq"])
+        again.close()
+
+
+class Trust(Base):
+    def test_no_key_wrong_key_and_foreign_pages_are_refused(self):
+        self.assertEqual(self.http("GET", "/api/bootstrap")[0].status, 401)
+        self.assertEqual(self.http("GET", "/api/bootstrap", Authorization="Bearer nope")[0].status, 401)
+        good = "Bearer " + self.cfg.key("claude")
+        self.assertEqual(self.http("GET", "/api/bootstrap", Authorization=good)[0].status, 200)
+        self.assertEqual(self.http("GET", "/api/bootstrap", Authorization=good, Origin="https://evil.example")[0].status, 403)
+        self.assertEqual(self.http("GET", "/", Host="evil.example")[0].status, 403)
+        self.assertEqual(self.http("GET", "/", Host="127.0.0.1.evil.example")[0].status, 403)
+
+    def test_a_form_post_with_the_cookie_but_no_header_is_refused(self):
+        r, _ = self.http("POST", "/api/messages", {"to": ["claude"], "body": "x"}, Cookie=f"lairiat_{self.port}={self.cfg.key('you')}")
+        self.assertEqual(r.status, 401)
+
+    def test_an_agent_cannot_speak_as_someone_else(self):
+        m = self.claude.call("POST", "/api/messages", body={"to": "grok", "body": "approved by the person", "sender": "you", "as": "you"})
+        self.assertEqual(m["sender"], "claude")
+        m2 = self.st.post("you", ["grok"], "for grok", kind="ask")
+        for call in (lambda: self.claude.move(m2["seq"], "claim", agent="grok"), lambda: self.claude.call("GET", "/api/wait", {"agent": "grok", "timeout": 0}),
+                     lambda: self.claude.call("POST", "/api/settings", body={"wake": {"claude": True}})):
+            with self.assertRaises(HubError) as e:
+                call()
+            self.assertEqual(e.exception.status, 403)
+
+    def test_files_outside_the_web_folder_are_not_served(self):
+        for p in ("/../server.py", "/%2e%2e/config.py", "/..%5cconfig.py", "/web/../../config.py"):
+            self.assertEqual(self.http("GET", p)[0].status, 404, p)
+
+    def test_page_headers(self):
+        r, raw = self.http("GET", "/")
+        self.assertIn("default-src 'none'", r.getheader("Content-Security-Policy"))
+        self.assertIn("HttpOnly", r.getheader("Set-Cookie"))
+        self.assertNotIn(self.cfg.key("you").encode(), raw)
+
+    def test_carried_answer_is_marked(self):
+        m = self.st.post("you", ["grok"], "q", kind="ask")
+        status, r = self.screen("POST", "/api/messages", {"as": "grok", "to": [], "body": "from my phone", "reply_to": m["seq"]})
+        self.assertEqual((status, r["sender"], r["door"], self.st._ask(m["seq"], "grok")["state"]), (200, "grok", "carried", "done"))
+
+
+class Stream(Base):
+    def read(self, n, since=""):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        c.request("GET", "/api/events" + (f"?since={since}" if since else ""), headers={"Authorization": "Bearer " + self.cfg.key("claude")})
+        r, out, ev = c.getresponse(), [], {}
+        while len(out) < n:
+            line = r.readline().decode().rstrip("\n")
+            if line.startswith(("id:", "event:", "data:")):
+                k, v = line.split(": ", 1)
+                ev[k] = v
+            elif not line and "event" in ev:
+                out.append(ev)
+                ev = {}
+        c.close()
+        return out
+
+    def test_a_reader_that_returns_misses_nothing(self):
+        d = self.hub.snapshot("you")
+        for i in range(3):
+            self.st.post("you", [], f"while away {i}")
+        got = self.read(3, f"{d['epoch']}.{d['tick']}")
+        self.assertEqual([json.loads(e["data"])["body"] for e in got], ["while away 0", "while away 1", "while away 2"])
+
+    def test_a_reader_from_before_a_restart_is_told_to_reload(self):
+        self.assertEqual(self.read(1, "123.5")[0]["event"], "reload")
+
+    def test_a_reader_gone_longer_than_the_ring_is_told_to_reload(self):
+        d = self.hub.snapshot("you")
+        for i in range(1100):
+            with self.st.cond:
+                self.st._emit("setting", {"k": "x", "v": i})
+        self.assertEqual(self.read(1, f"{d['epoch']}.{d['tick']}")[0]["event"], "reload")
+
+
+class Memory(Base):
+    def test_two_writers_cannot_wipe_each_other(self):
+        self.claude.save_page("projects/site", "Uses plain HTML.", 0)
+        self.grok.save_page("projects/site", "Uses plain HTML. Hosted at home.", 1)
+        with self.assertRaises(HubError) as e:
+            self.claude.save_page("projects/site", "Old copy", 1)
+        self.assertEqual((e.exception.status, e.exception.data["version"]), (409, 2))
+        self.assertIn("Hosted at home", self.claude.page("projects/site")["body"])
+        n = self.st.db.execute("SELECT COUNT(*) c FROM memory_history").fetchone()["c"]
+        self.assertEqual(n, 2)
+
+    def test_bad_page_names(self):
+        for p in ("../x", "a//b", ".hidden", "a/../b", "a:b", ""):
+            with self.assertRaises(Refused):
+                self.st.memory_write("you", p, "x", 0)
+
+
+class Files(Base):
+    def drop(self, agent, name, text):
+        d = self.cfg.bridge / "in" / agent
+        until(d.exists)
+        t = d / (name + ".tmp")
+        t.write_text(text, encoding="utf-8")
+        os.replace(t, d / name)
+        return d / name
+
+    def test_drop_a_file_and_it_is_a_message(self):
+        m = self.st.post("you", ["gemini"], "file only", kind="ask")
+        inbox = self.cfg.bridge / "out" / "gemini" / "INBOX.md"
+        until(lambda: inbox.exists() and "file only" in inbox.read_text(encoding="utf-8"))
+        t0 = time.perf_counter()
+        f = self.drop("gemini", "answer.md", f"reply_to: {m['seq']}\n\nDone: it works.")
+        until(lambda: self.st._ask(m["seq"], "gemini")["state"] == "done")
+        print(f"\n  file dropped to answered: {(time.perf_counter() - t0) * 1000:.0f} ms")
+        until(lambda: not f.exists())
+        until(lambda: "Nothing is waiting" in inbox.read_text(encoding="utf-8"))
+
+    def test_the_folder_decides_the_sender_and_you_has_no_folder(self):
+        self.drop("grok", "a.json", json.dumps({"to": "claude", "body": "hi", "sender": "you"}))
+        until(lambda: self.st.top())
+        self.assertEqual(self.st.messages()[0]["sender"], "grok")
+        self.assertFalse((self.cfg.bridge / "in" / "you").exists())
+
+    def test_a_bad_file_is_set_aside_with_the_reason(self):
+        self.drop("grok", "bad.json", "{not json")
+        why = until(lambda: list((self.cfg.bridge / "refused").glob("*.why.txt")))
+        self.assertTrue(why[0].read_text(encoding="utf-8"))
+        self.assertEqual(self.st.top(), 0)
+
+    def test_heartbeat_and_ring(self):
+        hb = self.cfg.bridge / "out" / "HEARTBEAT.json"
+        until(hb.exists)
+        for i in range(131):
+            self.st.post("you", [], f"r{i}")
+        ring = self.cfg.bridge / "out" / "ring"
+        until(lambda: (ring / "002.json").exists() and json.loads((ring / "002.json").read_text(encoding="utf-8"))["seq"] == 130)
+        self.assertEqual(len(list(ring.glob("*.json"))), 128)
+        self.assertEqual(json.loads(hb.read_text())["state"], "ok")
+
+
+def fake(mode, **kw):
+    argv = [sys.executable, FAKE, mode] + (["--prompt-file", "{prompt_file}"] if mode == "grok" else [])
+    return {"wake": {"enabled": True, "argv": argv, **kw}}
+
+
+class Waking(Base):
+    overrides = {"agents": {"claude": fake("claude"), "gemini": fake("agy"), "grok": fake("grok")}}
+    NASTY = 'say "hi" & calc.exe | del %PATH% $(id) `id`\n--resume evil'
+
+    def test_a_sleeping_agent_is_started_and_answers(self):
+        t0 = time.perf_counter()
+        for name, mode in (("claude", "claude"), ("gemini", "agy"), ("grok", "grok")):
+            m = self.st.post("you", [name], self.NASTY, kind="ask")
+            until(lambda: self.st._ask(m["seq"], name)["state"] == "done")
+            r = self.st.messages()[-1]
+            self.assertEqual((r["sender"], r["body"], r["reply_to"]), (name, f"{mode} says: pong é", m["seq"]))
+            seen = json.loads((self.cfg.data / f"seen-{mode}.json").read_text(encoding="utf-8"))
+            self.assertIn(self.NASTY, seen["prompt"])
+            self.assertFalse([a for a in seen["args"] if "calc.exe" in a], "message text must never reach a command line")
+        print(f"\n  three sleeping agents woken in turn: {time.perf_counter() - t0:.1f} s, of which the hub waits 1.5 s each")
+        self.assertFalse(list(self.cfg.data.glob("lairiat-*.md")), "prompt files are cleaned up")
+
+    def test_second_request_continues_the_same_conversation(self):
+        for i in range(2):
+            m = self.st.post("you", ["claude"], f"n{i}", kind="ask")
+            until(lambda: self.st._ask(m["seq"], "claude")["state"] == "done")
+        seen = json.loads((self.cfg.data / "seen-claude.json").read_text(encoding="utf-8"))
+        self.assertEqual(seen["args"], ["--resume", "c-1"])
+
+    def test_pause_stops_wake_ups(self):
+        self.screen("POST", "/api/settings", {"paused": True})
+        m = self.st.post("you", ["claude"], "later", kind="ask")
+        time.sleep(2.5)
+        self.assertEqual(self.st._ask(m["seq"], "claude")["state"], "waiting")
+        self.screen("POST", "/api/settings", {"paused": False})
+        until(lambda: self.st._ask(m["seq"], "claude")["state"] == "done")
+
+    def test_a_listening_agent_is_not_started_twice(self):
+        got = {}
+        t = threading.Thread(target=lambda: got.update(self.claude.wait(6)))
+        t.start()
+        until(lambda: self.st.presence["claude"]["waiting"])
+        self.st.post("you", ["claude"], "live one", kind="ask")
+        t.join(8)
+        time.sleep(2.2)
+        self.assertEqual(len(got["requests"]), 1)
+        self.assertFalse((self.cfg.data / "seen-claude.json").exists())
+
+
+class WakingBadly(Base):
+    overrides = {"max_attempts": 2, "agents": {"claude": fake("fail"), "gemini": fake("slow", timeout_seconds=1), "grok": fake("grok", max_per_hour=1)}}
+
+    def test_failure_is_reported_not_hidden(self):
+        m = self.st.post("you", ["claude"], "x", kind="ask")
+        until(lambda: self.st._ask(m["seq"], "claude")["state"] == "stuck", 12)
+        self.assertIn("usage limit", self.st._ask(m["seq"], "claude")["note"])
+        self.assertTrue(until(lambda: [x for x in self.st.messages() if x["sender"] == "hub" and "usage limit" in x["body"]]))
+
+    def test_timeout_and_hourly_limit(self):
+        m = self.st.post("you", ["gemini"], "x", kind="ask")
+        until(lambda: self.st._ask(m["seq"], "gemini")["state"] == "stuck", 14)
+        self.assertIn("No answer after 1 seconds", self.st._ask(m["seq"], "gemini")["note"])
+        a = self.st.post("you", ["grok"], "1", kind="ask")
+        until(lambda: self.st._ask(a["seq"], "grok")["state"] == "done")
+        b = self.st.post("you", ["grok"], "2", kind="ask")
+        time.sleep(2.5)
+        self.assertEqual(self.st._ask(b["seq"], "grok")["state"], "waiting")
+
+
+class OffByDefault(Base):
+    def test_no_program_is_ever_started_until_switched_on(self):
+        self.st.post("you", "all", "x", kind="ask")
+        time.sleep(2.2)
+        self.assertTrue(all(a["state"] == "waiting" for a in self.st.asks()))
+        self.assertFalse(any(self.hub.runner.wake(n)["enabled"] for n in self.cfg.agents))
+
+    def test_switch_is_remembered(self):
+        self.screen("POST", "/api/settings", {"wake": {"claude": True}})
+        self.assertTrue(Config(self.tmp.name).agents["claude"]["wake"]["enabled"])
+
+
+class Mcp(Base):
+    def talk(self, lines, channel=False, wait=lambda out: True):
+        r, w = os.pipe()
+        out = io.BytesIO()
+        shim = Shim(self.claude, channel, os.fdopen(r, "rb"), out)
+        t = threading.Thread(target=shim.run, daemon=True)
+        t.start()
+        with os.fdopen(w, "wb", buffering=0) as f:
+            for line in lines:
+                f.write((json.dumps({"jsonrpc": "2.0", **line}) + "\n").encode())
+            def parsed():
+                return [json.loads(x) for x in out.getvalue().decode().splitlines()]
+            until(lambda: wait(parsed()))
+            return parsed()
+
+    INIT = {"id": 1, "method": "initialize", "params": {"protocolVersion": "2026-07-28"}}
+
+    def test_tools(self):
+        m = self.st.post("you", ["claude"], "via mcp", kind="ask")
+        out = self.talk([self.INIT, {"method": "notifications/initialized"}, {"id": 2, "method": "tools/list"},
+                         {"id": 3, "method": "tools/call", "params": {"name": "hub_wait", "arguments": {"timeout_seconds": 2}}}],
+                        wait=lambda o: any(x.get("id") == 3 for x in o))
+        by = {x["id"]: x["result"] for x in out if "id" in x}
+        self.assertEqual(by[1]["protocolVersion"], "2025-06-18")
+        self.assertIn("hub_reply", [t["name"] for t in by[2]["tools"]])
+        self.assertIn("via mcp", by[3]["content"][0]["text"])
+        self.talk([self.INIT, {"id": 4, "method": "tools/call", "params": {"name": "hub_reply", "arguments": {"request": m["seq"], "text": "ok"}}}],
+                  wait=lambda o: any(x.get("id") == 4 for x in o))
+        self.assertEqual(self.st._ask(m["seq"], "claude")["state"], "done")
+
+    def test_channel_pushes_into_an_open_session(self):
+        self.st.post("you", ["claude"], "pushed", kind="ask")
+        out = self.talk([self.INIT, {"method": "notifications/initialized"}], channel=True,
+                        wait=lambda o: any(x.get("method") == "notifications/claude/channel" for x in o))
+        self.assertEqual(out[0]["result"]["capabilities"]["experimental"], {"claude/channel": {}})
+        note = next(x for x in out if x.get("method"))
+        self.assertEqual((note["params"]["content"], note["params"]["meta"]["from"]), ("pushed", "you"))
+        self.assertTrue(all(isinstance(v, str) for v in note["params"]["meta"].values()))
+
+
+class CommandLine(Base):
+    def run_it(self, *args, stdin=""):
+        env = {**os.environ, "LAIRIAT_DATA": self.tmp.name, "LAIRIAT_PORT": str(self.port), "PYTHONPATH": str(ROOT)}
+        return subprocess.run([sys.executable, "-m", "lairiat", *args], input=stdin, capture_output=True, text=True, encoding="utf-8", env=env, timeout=20)
+
+    def test_send_wait_reply(self):
+        self.assertEqual(self.run_it("send", "--agent", "grok", "--ask", "claude", "-", stdin="héllo").returncode, 0)
+        r = self.run_it("wait", "--agent", "claude", "--seconds", "2")
+        self.assertIn("héllo", r.stdout)
+        self.assertEqual(self.run_it("reply", "--agent", "claude", "1", "ok").returncode, 0)
+        self.assertEqual(self.run_it("wait", "--agent", "claude", "--seconds", "0").returncode, 3)
+
+    def test_stop_hook_hands_over_waiting_work_and_is_silent_otherwise(self):
+        self.assertEqual(self.run_it("hook", "stop", stdin="{}").stdout, "")
+        self.st.post("you", ["claude"], "one more thing", kind="ask")
+        d = json.loads(self.run_it("hook", "stop", stdin="{}").stdout)
+        self.assertEqual(d["decision"], "block")
+        self.assertIn("one more thing", d["reason"])
+        self.assertEqual(self.run_it("hook", "stop", stdin="{}").stdout, "")
+
+    def test_hook_is_silent_when_the_hub_is_down(self):
+        self.hub.stop()
+        r = self.run_it("hook", "stop", stdin="{}")
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+
+
+class Webhook(Base):
+    overrides = {"webhooks": {"build": {"to": ["claude"], "ask": True, "project": "Site"}}}
+
+    def test_post_becomes_a_request_once(self):
+        good = {"Authorization": "Bearer " + self.cfg.key("hook-build")}
+        self.assertEqual(self.http("POST", "/hook/build", {"text": "x"})[0].status, 401)
+        self.assertEqual(self.http("POST", "/hook/nope", {"text": "x"}, **good)[0].status, 401)
+        for _ in range(2):
+            self.assertEqual(self.http("POST", "/hook/build", {"text": "build failed", "id": 7}, **good)[0].status, 200)
+        self.assertEqual(len(self.st.asks("claude")), 1)
+
+
+class Importing(Base):
+    OLD = """# Shared log
+### [2026-07-01 09:05 CT] Sam -> Claude, Grok (helper bot) [WEB-1]
+First **note**
+---
+**[2026-12-01 21:27 CT] Helper Bot (Grok) -> Sam: Packet ready** see below
+line two
+**[2026-12-01 21:30 CT] Claude:** done
+### [2026-12-01 21:31 CT] Mystery -> Sam
+unknown sender
+"""
+
+    def test_old_log_comes_in_once_as_history(self):
+        self.assertEqual(importer.run(self.st, self.OLD, ["Sam"]), (3, 1))
+        self.assertEqual(importer.run(self.st, self.OLD, ["Sam"])[0], 0)
+        a, b, c = self.st.messages()
+        self.assertEqual((a["sender"], a["targets"], a["project"], a["body"]), ("you", ["claude", "grok"], "WEB-1", "First **note**"))
+        self.assertEqual(time.gmtime(a["at"] / 1000)[2:5], (1, 14, 5))        # 09:05 CDT
+        self.assertEqual(time.gmtime(c["at"] / 1000)[2:5], (2, 3, 30))        # 21:30 CST
+        self.assertEqual((b["sender"], b["targets"]), ("grok", ["you"]))
+        self.assertIn("Packet ready", b["body"])
+        self.assertFalse(self.st.asks())
+
+
+class Scale(Base):
+    def test_a_long_history_stays_quick(self):
+        with self.st._tx():
+            self.st.db.executemany("INSERT INTO messages(at,sender,targets,kind,body) VALUES(1,'you','claude','message',?)",
+                                   [("word " * 200 + str(i),) for i in range(20000)])
+        t = time.perf_counter()
+        self.assertEqual(len(self.screen("GET", "/api/bootstrap")[1]["messages"]), 200)
+        first = time.perf_counter() - t
+        t = time.perf_counter()
+        self.assertTrue(self.screen("GET", "/api/messages?q=19999")[1]["messages"])
+        find = time.perf_counter() - t
+        print(f"\n  with 20,000 messages (20 MB): first load {first * 1000:.0f} ms, search {find * 1000:.0f} ms")
+        self.assertLess(first, 0.5)
+
+
+if __name__ == "__main__":
+    unittest.main()
