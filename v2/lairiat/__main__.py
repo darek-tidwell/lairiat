@@ -1,13 +1,12 @@
 """python -m lairiat [serve | setup | check | send | reply | wait | mcp | hook | key | import]"""
 import argparse
 import json
-import shutil
 import sys
 import time
 import webbrowser
 
 from . import __version__
-from .config import OPERATOR, Config, fail
+from .config import OPERATOR, Config, fail, which
 
 
 def serve(a):
@@ -49,7 +48,7 @@ def check(a):
     for n, v in cfg.agents.items():
         w = v.get("wake") or {}
         exe = (w.get("argv") or ["?"])[0]
-        print(f"{n:10} {exe:8} {'found at ' + shutil.which(exe) if shutil.which(exe) else 'not found':50} wake {'on' if w.get('enabled') else 'off'}")
+        print(f"{n:10} {exe:8} {'found at ' + which(exe) if which(exe) else 'not found':50} wake {'on' if w.get('enabled') else 'off'}")
     from . import setup
     print("\nSetup (python v2 setup):")
     for s in setup.steps():
@@ -78,6 +77,7 @@ def main():
     s = sub.add_parser("wait", help="block until an agent has a request, then print it")
     s.add_argument("--agent", required=True)
     s.add_argument("--seconds", type=float, default=50)
+    s.add_argument("--session", default="", help="also take requests that name this session")
     s = sub.add_parser("mcp", help="MCP server over standard input/output")
     s.add_argument("--agent", required=True)
     s.add_argument("--channel", action="store_true", help="push requests into an open Claude Code session (research preview)")
@@ -128,7 +128,7 @@ def main():
         return print(f"Added {added} old messages, skipped {skipped} (already there, empty, or from a name Lairiat doesn't know).")
     from .client import Client, HubDown, HubError
     try:
-        c = Client(a.agent)
+        c = Client(a.agent, who={"X-Lairiat-Name": getattr(a, "session", "")})
         if a.cmd == "wait":
             d = c.wait(max(0, a.seconds))
             print(d.get("brief") or "Nothing yet.")

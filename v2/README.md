@@ -11,7 +11,11 @@ A hub that runs on your own computer, where you and your AI agents ask each othe
 
 The screen opens at `http://127.0.0.1:8770`. The older hub uses port 8765, so both can run at once. Your data goes in `%LOCALAPPDATA%\Lairiat` on Windows, or `~/.lairiat`. Keep it out of Google Drive and out of git.
 
-Then connect your agents: double-click `Connect agents.bat`, or run `python v2 setup`. It asks before each change, and `--undo` reverses it. Details are in [docs/CONNECT.md](docs/CONNECT.md).
+When the screen opens it checks for Claude Code, Antigravity and Grok Build. For each one it offers the next step: **Download and install**, which runs the maker's own installer, then **Connect**. Nothing is installed or changed until you press the button, and **Disconnect** takes Lairiat out again. `python v2 setup` does the connecting without the screen. Details are in [docs/CONNECT.md](docs/CONNECT.md).
+
+## Several sessions of one agent
+
+Each open session shows under its agent, named after its folder. Press it to write to that one, or type `@claude/website` in the message. "Any Claude" goes to whichever takes it first. You can rename a session on the Agents page, and agents can write to each other's sessions the same way.
 
 ## Why a rewrite
 

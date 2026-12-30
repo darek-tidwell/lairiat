@@ -18,7 +18,9 @@ class HubError(Exception):
 
 
 class Client:
-    def __init__(self, name, cfg=None):
+    def __init__(self, name, cfg=None, who=None):
+        """`who` says which open session this is, as headers: see mcp.py and hook.py."""
+        self.who = {k: quote(str(v)) for k, v in (who or {}).items() if v}
         self.cfg = cfg or Config()
         if name not in self.cfg.agents:
             raise SystemExit(f"There is no agent called {name!r} in {self.cfg.path}.")
@@ -29,7 +31,7 @@ class Client:
         try:
             c.request(method, path + ("?" + urlencode(query) if query else ""),
                       json.dumps(body or {}).encode() if method != "GET" else None,
-                      {"Authorization": "Bearer " + self.key, "Content-Type": "application/json"})
+                      {"Authorization": "Bearer " + self.key, "Content-Type": "application/json", **self.who})
             r = c.getresponse()
             d = json.loads(r.read().decode("utf-8") or "{}")
         except (OSError, http.client.HTTPException, ValueError) as e:

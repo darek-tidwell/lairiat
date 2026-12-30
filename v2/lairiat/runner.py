@@ -8,13 +8,12 @@ because on Windows these programs are often .cmd files, and cmd.exe would run pa
 import collections
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 import threading
 import time
 
-from .config import HUB, OPERATOR
+from .config import HUB, OPERATOR, which
 from .store import Refused
 
 GRACE_SECONDS = 1.5         # a live agent gets this long to pick a request up before a new process is started
@@ -41,7 +40,7 @@ class Runner:
     def status(self, name):
         w = self.wake(name)
         exe = (w.get("argv") or [""])[0]
-        return {"wake": bool(w.get("enabled")), "program": exe, "found": bool(exe and shutil.which(exe)),
+        return {"wake": bool(w.get("enabled")), "program": exe, "found": bool(exe and which(exe)),
                 "running": name in self.busy, "last_run": self.last.get(name)}
 
     def set_enabled(self, name, on):
@@ -82,7 +81,7 @@ class Runner:
             w = self.wake(name)
             if not w.get("enabled") or name in self.busy or st.presence[name]["waiting"] > 0:
                 continue
-            waiting = [a for a in st.asks(name) if a["state"] == "waiting"]
+            waiting = [a for a in st.asks(name, seat="") if a["state"] == "waiting"]      # not those for one open session
             due = [a for a in waiting if now - a["created"] >= GRACE_SECONDS * 1000]
             if not due:
                 soon = soon or bool(waiting)
@@ -138,7 +137,7 @@ class Runner:
         """Returns (answer, session id). Raises with a plain reason when the program fails."""
         w = self.wake(name)
         argv = [str(a) for a in w["argv"]]
-        exe = shutil.which(argv[0])
+        exe = which(argv[0])
         if not exe:
             raise RuntimeError(f"{argv[0]} isn't installed, or isn't on this account's PATH.")
         session = self.hub.store.session(name)

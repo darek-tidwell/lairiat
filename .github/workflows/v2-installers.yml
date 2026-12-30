@@ -1,0 +1,24 @@
+name: Lairiat 2 installers
+# Runs each maker's real installer through the hub, on a throwaway Windows account, then connects what it installed.
+on:
+  push:
+    paths: ["v2/lairiat/install.py", ".github/workflows/v2-installers.yml"]
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: [claude, gemini, grok]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: v2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python tests/real_install.py ${{ matrix.agent }}

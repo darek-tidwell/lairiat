@@ -4,6 +4,7 @@
   stop   a session is about to go idle: if a request is waiting, it is handed over and the session keeps going
 """
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -16,7 +17,8 @@ def main(agent, moment):
     except ValueError:
         given = {}
     try:
-        c = Client(agent)
+        here = given.get("cwd") or os.getcwd()
+        c = Client(agent, who={"X-Lairiat-Parent": os.getppid(), "X-Lairiat-Where": here})
         if moment == "start":
             text = c.call("GET", "/api/brief", timeout=5)["brief"]
             print(json.dumps({"hookSpecificOutput": {"hookEventName": given.get("hook_event_name") or "SessionStart", "additionalContext": text}}))

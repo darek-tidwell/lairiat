@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sys
 from pathlib import Path
 
@@ -66,6 +67,31 @@ def default_data_dir():
     if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
         return Path(os.environ["LOCALAPPDATA"]) / "Lairiat"
     return Path.home() / ".lairiat"
+
+
+def which(program):
+    """Find an agent's program. The hub's own PATH is from when it started, so a program installed since then is looked
+    for in the PATH that Windows has now, and in the folders the makers' installers use."""
+    home = Path(os.path.expanduser("~"))
+    more = [str(home / ".local" / "bin"), str(home / ".grok" / "bin")]
+    if os.environ.get("LOCALAPPDATA"):
+        more.append(str(Path(os.environ["LOCALAPPDATA"]) / "agy" / "bin"))
+    if os.environ.get("APPDATA"):
+        more.append(str(Path(os.environ["APPDATA"]) / "npm"))
+    if os.name == "nt":
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
+                more.append(os.path.expandvars(winreg.QueryValueEx(k, "Path")[0]))
+        except OSError:
+            pass
+    return shutil.which(program) or shutil.which(program, path=os.pathsep.join(more))
+
+
+def session_name(text):
+    """A short name for one open session: letters, digits, - _ and dots."""
+    s = re.sub(r"[^\w.-]+", "-", str(text or "").strip().lower()).strip("-.")
+    return s[:24].strip("-.")
 
 
 def atomic_write(path, data):

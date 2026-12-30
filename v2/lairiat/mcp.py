@@ -4,9 +4,12 @@ With --channel it also pushes new requests straight into an open Claude Code ses
 channels feature, a research preview, so everything also works without it through hub_wait.
 """
 import json
+import os
 import sys
 import threading
 import time
+import uuid
+from pathlib import Path
 
 from . import __version__
 from .client import Client, HubDown, HubError
@@ -28,12 +31,14 @@ TOOLS = [
          {"request": NUM, "text": TEXT, "progress": {"type": "boolean"}}, ("request", "text")),
     tool("hub_send", "Send a message to the person (you) or to another agent. Set needs_answer to true to open a tracked request. When you "
          "need the person's decision, send it to 'you' with needs_answer and short options.",
-         {"to": {**TEXT, "description": "Names separated by commas: you, claude, gemini, grok, or all"}, "text": TEXT,
+         {"to": {**TEXT, "description": "Names separated by commas: you, claude, gemini, grok, or all. To reach one open session, add its name: claude/website"}, "text": TEXT,
           "needs_answer": {"type": "boolean"}, "project": TEXT, "reply_to": NUM, "options": {"type": "array", "items": TEXT}},
          ("to", "text")),
     tool("hub_claim", "Pick up a request that arrived some other way, or renew your hold on long work.", {"request": NUM, "renew": {"type": "boolean"}},
          ("request",)),
     tool("hub_cant", "Say you can't finish a request, and why. The person sees it.", {"request": NUM, "why": TEXT}, ("request", "why")),
+    tool("hub_who", "Which agents and sessions are open now, and what this session is called.", {}, read_only=True),
+    tool("hub_name", "Give this session a short name that people and other agents can send to.", {"name": TEXT}, ("name",)),
     tool("hub_unread", "Messages since you last looked, without rereading old ones.", {}, read_only=True),
     tool("hub_search", "Search the whole history.", {"query": TEXT, "limit": NUM}, ("query",), True),
     tool("hub_memory", "List the shared memory pages, or read one by its path.", {"path": TEXT}, read_only=True),
@@ -84,6 +89,11 @@ class Shim:
             else:
                 self.handle(m)
         self.done.set()
+        if not self.wrong:
+            try:
+                self.c.call("POST", "/api/leave", timeout=2)
+            except (HubDown, HubError):
+                pass
 
     def handle(self, m):
         method, p, mid = m["method"], m.get("params") or {}, m.get("id")
@@ -137,6 +147,13 @@ class Shim:
         if name == "hub_cant":
             c.move(a["request"], "fail", note=str(a["why"]))
             return "Marked as stuck. The person will see why."
+        if name == "hub_who":
+            d = c.call("GET", "/api/who")
+            return "\n".join([f"This session is {c.name}/{d['you']}." if d["you"] else f"You are {c.name}."] + [
+                f"- {a['name']}: " + (", ".join(f"{a['name']}/{s['name']}" + ("" if s["live"] else " (busy)") for s in a["seats"]) or "no open session")
+                for a in d["agents"]])
+        if name == "hub_name":
+            return f"This session is now {c.name}/{c.call('POST', '/api/name', body={'name': str(a['name'])})['name']}."
         if name == "hub_unread":
             return self.show(c.call("GET", "/api/unread")["messages"])
         if name == "hub_search":
@@ -153,11 +170,13 @@ class Shim:
 
     @staticmethod
     def show(msgs):
-        return "\n\n".join(f"[{m['seq']}] {m['sender']} to {', '.join(m['targets']) or 'everyone'}"
+        return "\n\n".join(f"[{m['seq']}] {m['sender']}{'/' + m['seat'] if m['seat'] else ''} to {', '.join(m['targets']) or 'everyone'}"
                            f"{' about ' + m['project'] if m['project'] else ''}:\n{m['body']}" for m in msgs) or "Nothing new."
 
     def beat(self):
-        while not self.done.wait(20):
+        first = True
+        while not self.done.wait(1 if first else 20):       # say hello early, so the screen shows this session at once
+            first = False
             if self.wrong:
                 return
             try:
@@ -175,5 +194,16 @@ class Shim:
                 time.sleep(3)
 
 
+def place():
+    """This session's folder, and the name it asks for: the folder's, unless that says nothing about the work."""
+    where = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    p = Path(where)
+    dull = p == Path(os.path.expanduser("~")) or p == Path(p.anchor) or any(
+        x.lower() in ("program files", "program files (x86)", "windows", "appdata") for x in p.parts)
+    return where, os.environ.get("LAIRIAT_SESSION") or ("" if dull else p.name)
+
+
 def main(agent, channel):
-    Shim(Client(agent), channel).run()
+    where, name = place()
+    Shim(Client(agent, who={"X-Lairiat-Session": uuid.uuid4().hex, "X-Lairiat-Name": name or "main", "X-Lairiat-Where": where,
+                            "X-Lairiat-Parent": os.getppid()}), channel).run()

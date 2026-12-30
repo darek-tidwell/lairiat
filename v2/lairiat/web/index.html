@@ -36,7 +36,7 @@
       <button type="button" id="fresh" hidden></button>
       <div id="re" hidden><span></span><button type="button" class="quiet" id="re-x">Cancel</button></div>
       <div id="to" role="group" aria-label="Send to"></div>
-      <textarea id="text" rows="2" aria-label="Message" placeholder="Ask an agent, or leave a note for all of them"></textarea>
+      <textarea id="text" rows="2" aria-label="Message" placeholder="Ask an agent, or leave a note for all of them. @claude/website picks one session."></textarea>
       <div id="send">
         <label class="switch"><input type="checkbox" id="need" checked><i></i>Needs an answer</label>
         <input id="project" list="projects" placeholder="Project" aria-label="Project" autocomplete="off"><datalist id="projects"></datalist>
@@ -51,6 +51,8 @@
 </main>
 
 <aside id="side" aria-label="For you"></aside>
+
+<dialog id="setup" aria-label="Set up your agents"></dialog>
 
 <svg width="0" height="0" aria-hidden="true"><defs><g id="knot" fill="none" stroke-width="3.4" stroke-linecap="round">
   <path class="k1" d="M15.6 20.4A9 9 0 1 1 28.4 20.4"/><path class="k2" d="M24.6 23.6A9 9 0 1 0 21 36.4"/><path class="k3" d="M28 17.6A9.6 9.6 0 1 1 23.4 33.4"/>

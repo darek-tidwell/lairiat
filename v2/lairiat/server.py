@@ -13,7 +13,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
-from .config import HUB, NAME_RE, OPERATOR
+from . import setup
+from .config import HUB, NAME_RE, OPERATOR, session_name
 from .store import Refused
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -80,6 +81,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if self.command == "GET" or self.headers.get("X-Lairiat") == "1":
                     return OPERATOR
         return None
+
+    def _seat(self, who):
+        """Which open session of the agent is calling, by name; empty when it doesn't say."""
+        st, h = self.server.hub.store, {k: unquote(self.headers.get("X-Lairiat-" + k) or "") for k in ("Session", "Name", "Where", "Parent")}
+        if who not in st.seats:
+            return ""
+        if h["Session"]:
+            return st.sit(who, h["Session"][:64], h["Name"], h["Where"], h["Parent"])
+        if h["Parent"] or h["Where"]:                    # a hook: find the session it belongs to, or go by its folder
+            return st.seat_of(who, h["Parent"], h["Where"]) or session_name(re.split(r"[\\/]", h["Where"].rstrip("\\/"))[-1])
+        return session_name(h["Name"])
 
     # ---- replies ---------------------------------------------------------------------------------------
     def _send(self, status, body, ctype="application/json; charset=utf-8", headers=()):
@@ -221,7 +233,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def post_message(self, who, q, body):
         door = "screen" if who == OPERATOR else (str(body.get("door") or "http")[:20])
-        reply_to = body.get("reply_to")
+        reply_to, seat = body.get("reply_to"), self._seat(who)
         if who == OPERATOR and body.get("as"):          # an answer carried over by hand from an app that can't reach the hub
             who, door = str(body["as"]), "carried"
             if who not in self.server.hub.cfg.agents:
@@ -230,18 +242,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             who, body.get("to"), str(body.get("body") or ""), kind=str(body.get("kind") or "message"),
             project=str(body.get("project") or "")[:60], reply_to=int(reply_to) if reply_to else None,
             options=body.get("options") if isinstance(body.get("options"), list) else None, door=door,
-            client_id=str(body["client_id"])[:100] if body.get("client_id") else None, closes=body.get("closes", True) is not False)
+            client_id=str(body["client_id"])[:100] if body.get("client_id") else None, closes=body.get("closes", True) is not False, seat=seat)
         self._send(200, m)
 
     def wait(self, who, q, body):
         agent = q.get("agent") or who
         if who not in (agent, OPERATOR) or agent not in self.server.hub.store.presence:
             raise Refused("You can only wait for your own requests.", 403)
-        asks = self.server.hub.store.wait(agent, timeout=float(q.get("timeout") or 25), claim=q.get("claim") == "1",
+        seat = self._seat(who)
+        asks = self.server.hub.store.wait(agent, seat=seat, seat_id=(self.headers.get("X-Lairiat-Session") or "")[:64], timeout=float(q.get("timeout") or 25), claim=q.get("claim") == "1",
                                           how=str(q.get("how") or "http")[:20])
         out = {"requests": asks}
         if asks and q.get("brief") == "1":
-            out["brief"] = self.server.hub.store.brief(agent, asks)
+            out["brief"] = self.server.hub.store.brief(agent, asks, self._seat(who))
         self._send(200, out)
 
     def list_asks(self, who, q, body):
@@ -261,19 +274,72 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def beat(self, who, q, body):
         if who in self.server.hub.store.presence:
+            self._seat(who)
             self.server.hub.store.beat(who, str(body.get("how") or "")[:20])
         self._send(200, {"ok": True})
 
     def unread(self, who, q, body):
         if who == OPERATOR:
             raise Refused("The screen shows everything already.")
-        self._send(200, {"messages": self.server.hub.store.unread(who, move=q.get("peek") != "1")})
+        self._send(200, {"messages": self.server.hub.store.unread(who, move=q.get("peek") != "1", seat=self._seat(who))})
 
     def brief(self, who, q, body):
         agent = (q.get("agent") or who) if who == OPERATOR else who
         if agent not in self.server.hub.store.presence:
             raise Refused("No such agent.", 404)
-        self._send(200, {"brief": self.server.hub.store.brief(agent)})
+        st, seat = self.server.hub.store, self._seat(who)
+        self._send(200, {"brief": st.brief(agent, st.asks(agent, seat=None if who == OPERATOR else seat), seat)})
+
+    # ---- sessions, setup and installs ------------------------------------------------------------------
+    def who_is_open(self, who, q, body):
+        st = self.server.hub.store
+        self._send(200, {"you": self._seat(who), "agents": [{"name": a, "seats": st.open_seats(a)} for a in st.agents]})
+
+    def name_session(self, who, q, body):
+        agent, sid = (str(body.get("agent") or ""), str(body.get("id") or "")) if who == OPERATOR else (who, (self.headers.get("X-Lairiat-Session") or "")[:64])
+        if agent not in self.server.hub.store.seats:
+            raise Refused("No such agent.", 404)
+        self._seat(who)
+        self._send(200, {"name": self.server.hub.store.rename(agent, sid, str(body.get("name") or ""))})
+
+    def leave(self, who, q, body):
+        if who in self.server.hub.store.seats:
+            self.server.hub.store.leave(who, (self.headers.get("X-Lairiat-Session") or "")[:64])
+        self._send(200, {"ok": True})
+
+    def any_session(self, who, q, body, seq):
+        self._operator_only(who)
+        self._send(200, self.server.hub.store.open_to_any(int(seq), str(body.get("agent") or "")))
+
+    def read_setup(self, who, q, body):
+        self._operator_only(who)
+        self._send(200, self.server.hub.setup())
+
+    def do_setup(self, who, q, body):
+        """Connect or disconnect one agent, or the start at sign-in. The press on the screen is the go-ahead."""
+        self._operator_only(who)
+        hub, agent = self.server.hub, str(body.get("agent") or "")
+        try:
+            setup.switch(agent, body.get("on") is not False)
+        except (setup.Problem, OSError) as e:
+            raise Refused(str(e), 409)
+        hub.tell_setup()
+        self._send(200, hub.setup())
+
+    def install(self, who, q, body, what):
+        self._operator_only(who)
+        hub, agent = self.server.hub, str(body.get("agent") or "")
+        if not hub.installer.status(agent):
+            raise Refused("Lairiat has no installer for that.", 404)
+        if what == "skip":                               # "I don't use this one": stop offering it at startup
+            hub.store.setting("skip", sorted({*(hub.store.setting("skip") or []), agent}))
+        elif what == "open":
+            if not hub.installer.open(agent):
+                raise Refused(f"Open a terminal and run: {hub.installer.status(agent)['program']}", 409)
+        else:
+            hub.installer.start(agent)
+        hub.tell_setup()
+        self._send(200, hub.setup())
 
     def mem_list(self, who, q, body):
         self._send(200, {"pages": self.server.hub.store.memory_list()})
@@ -318,6 +384,10 @@ ROUTES = [
     ("GET", r"/api/messages", Handler.list_messages), ("POST", r"/api/messages", Handler.post_message),
     ("GET", r"/api/wait", Handler.wait), ("GET", r"/api/requests", Handler.list_asks),
     ("POST", r"/api/requests/(\d+)/(claim|release|fail|drop|done)", Handler.move_ask),
+    ("POST", r"/api/requests/(\d+)/any", Handler.any_session),
+    ("GET", r"/api/who", Handler.who_is_open), ("POST", r"/api/name", Handler.name_session), ("POST", r"/api/leave", Handler.leave),
+    ("GET", r"/api/setup", Handler.read_setup), ("POST", r"/api/setup", Handler.do_setup),
+    ("POST", r"/api/(install|skip|open)", Handler.install),
     ("POST", r"/api/beat", Handler.beat), ("GET", r"/api/unread", Handler.unread), ("GET", r"/api/brief", Handler.brief),
     ("GET", r"/api/memory", Handler.mem_list), ("GET", r"/api/memory/(.+)", Handler.mem_read),
     ("PUT", r"/api/memory/(.+)", Handler.mem_write), ("POST", r"/api/settings", Handler.settings),
@@ -329,6 +399,7 @@ class Hub:
 
     def __init__(self, cfg):
         from .files import FileDoor
+        from .install import Installer
         from .runner import Runner
         from .store import Store
         self.cfg, self.started = cfg, time.time()
@@ -339,6 +410,7 @@ class Hub:
             cfg.key("hook-" + h)
         self.files = FileDoor(self)
         self.runner = Runner(self)
+        self.installer = Installer(self)
         self.http = None
         self._stop = threading.Event()
 
@@ -354,9 +426,20 @@ class Hub:
             for n, a in self.cfg.agents.items():
                 p = st.presence[n]
                 agents.append({"name": n, "label": a.get("label") or n.title(), "color": a.get("color") or "other",
-                               "last": p["last"], "live": p["waiting"] > 0, "how": p["how"], **self.runner.status(n)})
+                               "last": p["last"], "live": p["waiting"] > 0, "how": p["how"], "seats": st.open_seats(n), **self.runner.status(n)})
         return {**now, "me": who, "operator_label": self.cfg["operator_label"], "agents": agents,
                 "projects": self.cfg["projects"], "bridge": str(self.cfg.bridge), "version": __version__}
+
+    def setup(self):
+        skip = self.store.setting("skip") or []
+        agents = {n: {**(self.installer.status(n) or {}), "connected": setup.summary(n), "skip": n in skip} for n in self.cfg.agents
+                  if setup.PARTS.get(n)}
+        return {"agents": agents, "at_sign_in": setup.summary("windows"), "can_open": os.name == "nt"}
+
+    def tell_setup(self):
+        with self.store.cond:
+            if not self.store.closed:
+                self.store._emit("setup", {})
 
     def start(self, port=None):
         self.http = Server(self, self.cfg["port"] if port is None else port)

@@ -1,6 +1,10 @@
 # Connect an agent
 
-**The short way:** double-click `Connect agents.bat`, or run `python v2 setup`. It finds Claude Code, Antigravity and Grok Build on this account and asks before each change. On Windows it can also start the hub when you sign in. Settings files are copied to `<name>.lairiat-backup` first, and `python v2 setup --undo` takes Lairiat's entries out again. `python v2 check` shows what is connected.
+**The short way:** press **Connect** under each agent on the screen. The same thing without the screen is `Connect agents.bat`, or `python v2 setup`. Settings files are copied to `<name>.lairiat-backup` first. **Disconnect**, or `python v2 setup --undo`, takes Lairiat's entries out again. `python v2 check` shows what is connected.
+
+**The Claude app without the `claude` program:** Code sessions you open in the desktop app read the same settings, so **Connect** works for them. Waking Claude when nothing is open needs the `claude` program.
+
+**Session names:** a session is named after its folder. To choose the name, set `LAIRIAT_SESSION` before starting the agent, rename it on the Agents page, or tell the agent to use its `hub_name` tool.
 
 The rest of this page is how to do the same by hand, and the options.
 

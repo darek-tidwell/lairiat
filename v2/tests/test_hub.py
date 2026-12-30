@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from lairiat import importer, setup                                  # noqa: E402
+from lairiat import importer, install, setup                                  # noqa: E402
 from lairiat.client import Client, HubDown, HubError           # noqa: E402
 from lairiat.config import Config                              # noqa: E402
 from lairiat.mcp import Shim                                   # noqa: E402
@@ -451,26 +451,34 @@ class CommandLine(Base):
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
 
 
-class Setup(unittest.TestCase):
+class Home:
     """Runs against an empty home folder and stand-ins for `claude` and `grok` that keep their lists where the real ones do."""
-    def setUp(self):
+    programs = ("claude", "grok")
+
+    def make_home(self):
         t = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(t.cleanup)
         self.home, bin_ = Path(t.name) / "home", Path(t.name) / "bin"
         self.home.mkdir(), bin_.mkdir()
         fake_cli = Path(__file__).with_name("fake_cli.py")
-        for n in ("claude", "grok"):
+        for n in self.programs:
             if os.name == "nt":
                 (bin_ / f"{n}.cmd").write_text(f'@"{sys.executable}" "{fake_cli}" {n} %*\r\n')
             else:
                 (bin_ / n).write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake_cli}" {n} "$@"\n')
                 (bin_ / n).chmod(0o755)
         env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
-        env.update(HOME=str(self.home), USERPROFILE=str(self.home), APPDATA=str(self.home / "AppData"), PATH=str(bin_) + os.pathsep + env["PATH"])
+        env.update(HOME=str(self.home), USERPROFILE=str(self.home), APPDATA=str(self.home / "AppData"), LOCALAPPDATA=str(self.home / "Local"), PATH=str(bin_) + os.pathsep + os.pathsep.join(
+            d for d in env["PATH"].split(os.pathsep) if not any(Path(d, n + e).exists() for n in ("claude", "agy", "grok") for e in ("", ".exe", ".cmd"))))
         p = unittest.mock.patch.dict(os.environ, env, clear=True)
         p.start()
         self.addCleanup(p.stop)
         (self.home / ".gemini" / "config").mkdir(parents=True)
+
+
+class Setup(Home, unittest.TestCase):
+    def setUp(self):
+        self.make_home()
 
     def go(self, answers=None, **kw):
         out = []
@@ -530,6 +538,150 @@ class Setup(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("left alone", out)
         self.assertEqual(settings.read_text(encoding="utf-8"), "{ // a comment\n}")
+
+
+class AppOnly(Home, unittest.TestCase):
+    """Claude's desktop app without the `claude` command."""
+    programs = ()
+
+    def test_the_app_can_be_connected_without_the_command(self):
+        self.make_home()
+        f = self.home / ".claude.json"
+        self.assertEqual(setup.summary("claude"), "missing")                 # neither the app nor the command
+        f.write_text('{"projects": {"x": 1}, "mcpServers": {"other": {"command": "y"}}}', encoding="utf-8")
+        self.assertEqual(setup.summary("claude"), "off")
+        setup.switch("claude", True)
+        self.assertEqual(setup.summary("claude"), "on")
+        d = json.loads(f.read_text(encoding="utf-8"))
+        self.assertEqual((d["projects"], set(d["mcpServers"])), ({"x": 1}, {"other", "lairiat"}))
+        setup.switch("claude", False)
+        self.assertEqual(set(json.loads(f.read_text(encoding="utf-8"))["mcpServers"]), {"other"})
+        self.assertEqual(setup.summary("claude"), "off")
+
+
+class SetupOnScreen(Home, Base):
+    programs = ("claude",)
+
+    def setUp(self):
+        self.make_home()
+        super().setUp()
+
+    def test_connect_button(self):
+        self.assertEqual(self.screen("GET", "/api/setup")[1]["agents"]["claude"]["connected"], "off")
+        code, d = self.screen("POST", "/api/setup", {"agent": "claude", "on": True})
+        self.assertEqual((code, d["agents"]["claude"]["connected"]), (200, "on"))
+        self.assertEqual(self.screen("POST", "/api/setup", {"agent": "claude", "on": False})[1]["agents"]["claude"]["connected"], "off")
+
+    def test_no_agent_can_change_setup_or_install(self):
+        key = {"Authorization": "Bearer " + self.cfg.key("claude")}
+        for path in ("/api/setup", "/api/install", "/api/skip", "/api/open"):
+            self.assertEqual(self.http("POST", path, {"agent": "grok"}, **key)[0].status, 403)
+        self.assertEqual(self.screen("POST", "/api/install", {"agent": "calc"})[0], 404)
+
+    def test_install_runs_once_and_says_how_it_ended(self):
+        bin_ = self.home / ".grok" / "bin"
+        ran = self.home / "ran.txt"
+        name = "grok.cmd" if os.name == "nt" else "grok"
+        code = (f"import pathlib, sys; p = pathlib.Path({str(bin_)!r}); p.mkdir(parents=True); f = p / {name!r}; "
+                f"f.write_text(''); f.chmod(0o755); open({str(ran)!r}, 'a').write('x')")
+        info = lambda n: self.screen("GET", "/api/setup")[1]["agents"][n]
+        self.assertFalse(info("grok")["found"])
+        with unittest.mock.patch.object(install, "argv", lambda a: [sys.executable, "-c", code if a == "grok" else "print('no network'); raise SystemExit(3)"]):
+            self.screen("POST", "/api/install", {"agent": "grok"})
+            self.screen("POST", "/api/install", {"agent": "grok"})
+            until(lambda: not info("grok")["installing"])
+            self.assertEqual((info("grok")["found"], info("grok")["failed"], ran.read_text()), (True, "", "x"))
+            self.assertEqual(info("grok")["connected"], "off")
+            self.screen("POST", "/api/install", {"agent": "gemini"})
+            until(lambda: not info("gemini")["installing"], 12)
+        self.assertIn("no network", info("gemini")["failed"])
+
+    def test_not_asked_again(self):
+        self.assertTrue(self.screen("POST", "/api/skip", {"agent": "grok"})[1]["agents"]["grok"]["skip"])
+
+
+class Sessions(Base):
+    def open(self, agent, name, where="", parent=""):
+        return Client(agent, self.cfg, {"X-Lairiat-Session": f"id-{agent}-{name}-{where}", "X-Lairiat-Name": name, "X-Lairiat-Where": where,
+                                        "X-Lairiat-Parent": parent})
+
+    def test_a_request_reaches_only_the_session_it_names(self):
+        web, api = self.open("claude", "Web Site"), self.open("claude", "api")
+        for c in (web, api):
+            c.wait(0)
+        m = self.screen("POST", "/api/messages", {"to": ["claude/web-site"], "body": "for the site", "kind": "ask"})[1]
+        self.assertEqual((m["targets"], m["seats"]), (["claude"], ["claude/web-site"]))
+        self.assertEqual(api.wait(0)["requests"], [])
+        self.assertEqual(self.claude.wait(0)["requests"], [])                 # a caller that names no session doesn't get it either
+        got = web.wait(0)
+        self.assertEqual([a["seq"] for a in got["requests"]], [m["seq"]])
+        self.assertIn("claude/web-site", got["brief"])
+        r = web.send([], "done", reply_to=m["seq"], kind="result")
+        self.assertEqual((r["seat"], self.st._ask(m["seq"], "claude")["state"]), ("web-site", "done"))
+
+    def test_any_session_takes_a_general_request_once(self):
+        a, b = self.open("claude", "a"), self.open("claude", "b")
+        self.st.post("you", ["claude"], "anyone", kind="ask")
+        self.assertEqual(len(a.wait(0)["requests"]) + len(b.wait(0)["requests"]), 1)
+
+    def test_two_sessions_of_one_agent_can_talk(self):
+        a, b = self.open("claude", "a"), self.open("claude", "b")
+        a.wait(0), b.wait(0)
+        m = a.send("claude/b", "what port do you use?", kind="ask")
+        a.send([], "I mean the dev one", reply_to=m["seq"])
+        self.assertEqual(self.st._ask(m["seq"], "claude")["state"], "waiting")   # adding to your own question isn't an answer
+        self.assertEqual(len(b.wait(0)["requests"]), 1)
+        r = b.send([], "3000", reply_to=m["seq"], kind="result")
+        self.assertEqual((r["seats"], self.st._ask(m["seq"], "claude")["state"]), (["claude/a"], "done"))
+        with self.assertRaises(HubError):
+            self.grok.send("claude/a, claude/b", "both")
+
+    def test_names_are_unique_and_a_rename_carries_open_requests(self):
+        a, b = self.open("claude", "site", "/x"), self.open("claude", "site", "/y")
+        a.wait(0), b.wait(0)
+        names = [s["name"] for s in self.st.open_seats("claude")]
+        self.assertEqual(names, ["site", "site-2"])
+        m = self.st.post("you", ["claude/site-2"], "x", kind="ask")
+        sid = next(s["id"] for s in self.st.open_seats("claude") if s["name"] == "site-2")
+        self.assertEqual(self.screen("POST", "/api/name", {"agent": "claude", "id": sid, "name": "site"})[0], 409)
+        self.assertEqual(self.screen("POST", "/api/name", {"agent": "claude", "id": sid, "name": "Shop"})[1]["name"], "shop")
+        self.assertEqual([r["seq"] for r in b.wait(0)["requests"]], [m["seq"]])
+
+    def test_a_closed_session_leaves_and_its_request_can_go_to_any(self):
+        a = self.open("claude", "a")
+        a.wait(0)
+        m = self.st.post("you", ["claude/a"], "x", kind="ask")
+        a.call("POST", "/api/leave")
+        self.assertEqual(self.st.open_seats("claude"), [])
+        self.assertEqual(self.screen("POST", f"/api/requests/{m['seq']}/any", {"agent": "claude"})[0], 200)
+        self.assertEqual(len(self.claude.wait(0)["requests"]), 1)
+
+    def test_a_hook_finds_its_own_session(self):
+        self.open("claude", "one", "/p", "11").wait(0), self.open("claude", "two", "/p", "22").wait(0)
+        self.assertEqual(self.st.seat_of("claude", "22", "/p"), "two")
+        self.assertEqual(self.st.seat_of("claude", "33", "/p"), "")
+        self.open("claude", "three", "/q").wait(0)
+        self.assertEqual(self.st.seat_of("claude", "33", "/q"), "three")
+
+    def test_a_log_from_the_first_draft_still_opens(self):
+        import sqlite3
+        f = Path(self.tmp.name) / "old.db"
+        db = sqlite3.connect(f)
+        db.executescript("""CREATE TABLE messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, sender TEXT NOT NULL, targets TEXT NOT NULL,
+          kind TEXT NOT NULL, project TEXT NOT NULL DEFAULT '', body TEXT NOT NULL, reply_to INTEGER, options TEXT NOT NULL DEFAULT '[]',
+          door TEXT NOT NULL DEFAULT '', hops INTEGER NOT NULL DEFAULT 0, client_id TEXT, thread INTEGER);
+          CREATE TABLE asks(seq INTEGER NOT NULL, agent TEXT NOT NULL, state TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+          attempts INTEGER NOT NULL DEFAULT 0, lease_until INTEGER, created INTEGER NOT NULL, seen INTEGER, claimed INTEGER, closed INTEGER, PRIMARY KEY(seq, agent));
+          INSERT INTO messages(at,sender,targets,kind,body,thread) VALUES(1,'you','claude','ask','from before',1);
+          INSERT INTO asks(seq,agent,state,created) VALUES(1,'claude','waiting',1);""")
+        db.commit(), db.close()
+        for _ in range(2):
+            st = Store(f, ["claude", "grok"])
+            self.assertEqual(st.messages()[0]["body"], "from before")
+            st.close()
+        st = Store(f, ["claude", "grok"])
+        self.assertEqual(len(st.wait("claude", 0)), 1)
+        st.close()
 
 
 class Webhook(Base):
