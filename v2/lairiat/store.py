@@ -78,7 +78,11 @@ class Store:
         class Tx:
             def __enter__(s):
                 store.cond.acquire()
-                store.db.execute("BEGIN IMMEDIATE")
+                try:
+                    store.db.execute("BEGIN IMMEDIATE")
+                except BaseException:
+                    store.cond.release()
+                    raise
 
             def __exit__(s, et, ev, tb):
                 try:
@@ -96,7 +100,8 @@ class Store:
         return d
 
     def _ask(self, seq, agent):
-        r = self.db.execute("SELECT * FROM asks WHERE seq=? AND agent=?", (seq, agent)).fetchone()
+        with self.cond:                                 # one connection, many threads: an unlocked read can return another's row
+            r = self.db.execute("SELECT * FROM asks WHERE seq=? AND agent=?", (seq, agent)).fetchone()
         return dict(r) if r else None
 
     def close(self):

@@ -43,9 +43,10 @@ jobs:
         run: |
           "" | Set-Content none.txt
           $p = Start-Process -FilePath "$PWD\Start Lairiat.bat" -RedirectStandardInput none.txt -RedirectStandardOutput start.txt -PassThru
-          $r = Invoke-RestMethod http://127.0.0.1:8770/api/health -MaximumRetryCount 20 -RetryIntervalSec 1
-          if ($r.app -ne "lairiat") { throw "The hub didn't start" }
+          $r = $null
+          foreach ($i in 1..30) { try { $r = Invoke-RestMethod http://127.0.0.1:8770/api/health; break } catch { Start-Sleep 1 } }
           Get-Content start.txt
+          if ($r.app -ne "lairiat") { throw "The hub didn't start" }
           taskkill /PID $p.Id /T /F
       - name: Connect agents.bat and the sign-in starter
         run: |
@@ -54,7 +55,8 @@ jobs:
           if (-not (Test-Path $starter)) { throw "The sign-in starter wasn't written" }
           Get-Content $starter
           Start-Process -FilePath $starter
-          $r = Invoke-RestMethod http://127.0.0.1:8770/api/health -MaximumRetryCount 20 -RetryIntervalSec 1
+          $r = $null
+          foreach ($i in 1..30) { try { $r = Invoke-RestMethod http://127.0.0.1:8770/api/health; break } catch { Start-Sleep 1 } }
           if ($r.app -ne "lairiat") { throw "The hub didn't start" }
           python . check
           python . setup --undo --yes

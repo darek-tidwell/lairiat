@@ -118,6 +118,28 @@ class Talking(Base):
         self.assertEqual(len(self.st.messages(q="0%")), 1)
 
 
+class Threads(Base):
+    def test_reads_during_writes_always_see_the_right_request(self):
+        m, bad = self.st.post("you", ["claude"], "busy", kind="ask"), []
+        end = time.monotonic() + 1.5
+
+        def go(step):
+            while time.monotonic() < end:
+                try:
+                    step()
+                except Exception as e:
+                    bad.append(repr(e))
+
+        def read():
+            a = self.st._ask(m["seq"], "claude")
+            if not a or (a["seq"], a["agent"]) != (m["seq"], "claude"):
+                bad.append(a)
+        turn = lambda: [self.st.move(m["seq"], "claude", s) for s in ("working", "waiting")]
+        ts = [threading.Thread(target=go, args=(f,)) for f in (read, read, turn, turn)]
+        [t.start() for t in ts], [t.join() for t in ts]
+        self.assertEqual(bad[:3], [])
+
+
 class Recovery(Base):
     overrides = {"lease_minutes": 0.0005, "max_attempts": 2}
 
