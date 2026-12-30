@@ -25,6 +25,12 @@ def command(agent):
     return [sys.executable, str(V2), "mcp", "--agent", agent]
 
 
+def works(exe, args, want):
+    """An entry is good when it runs this folder with a Python that still exists. A computer can have several Pythons, and
+    the one that ran setup last time is as good as this one."""
+    return list(args) == want[1:] and bool(exe) and Path(str(exe)).exists()
+
+
 class Problem(Exception):
     pass
 
@@ -87,16 +93,19 @@ class ByCommand:
         if self.agent == "claude":
             base = os.environ.get("CLAUDE_CONFIG_DIR")
             e = (load((Path(base) if base else home()) / ".claude.json").get("mcpServers") or {}).get(NAME)
-            return "" if not e else "same" if [e.get("command"), *(e.get("args") or [])] == command(self.agent) else "other"
+            return "" if not e else "same" if works(e.get("command"), e.get("args") or [], command(self.agent)) else "other"
         path = home() / ".grok" / "config.toml"
         text = path.read_text(encoding="utf-8-sig", errors="replace") if path.exists() else ""
         m = re.search(r'^\s*\[mcp_servers\.(?:%s|"%s")\](.*?)(?=^\s*\[(?!\s*["\'])|\Z)' % (NAME, NAME), text, re.M | re.S)
         if not m:
             return ""
-        return "same" if all(c in m[1] or c.replace("\\", "\\\\") in m[1] for c in command(self.agent)) else "other"
+        return "same" if all(c in m[1] or c.replace("\\", "\\\\") in m[1] for c in command(self.agent)[1:]) else "other"
 
     def done(self):
         return self.current() == "same"
+
+    def present(self):
+        return bool(self.current())
 
     def do(self):
         if self.current() == "other":
@@ -106,7 +115,7 @@ class ByCommand:
             raise Problem(f"{self.program} said it was added, but the entry isn't where Lairiat expects it. Check with: {self.program} mcp list")
 
     def undo(self):
-        if self.current():
+        if self.present():
             must(run(self.program, "mcp", "remove", *self.scope, NAME))
 
 
@@ -121,12 +130,23 @@ class ClaudeHooks:
 
     @staticmethod
     def ours(hook):
+        """The folder a hook of Lairiat's runs, or None. One from a copy that has moved or gone counts too."""
         a = hook.get("args") if isinstance(hook, dict) else None
-        return isinstance(a, list) and len(a) >= 3 and a[1] == "hook" and Path(str(a[0])) == V2
+        if not isinstance(a, list) or len(a) != 3 or a[1] != "hook" or a[2] not in ("start", "stop"):
+            return None
+        d = Path(str(a[0]))
+        return d if d == V2 or not d.exists() or (d / "lairiat" / "hook.py").exists() else None
+
+    def found(self, event):
+        hooks = load(self.path()).get("hooks") or {}
+        return [h for g in hooks.get(event) or [] for h in g.get("hooks") or [] if self.ours(h)]
 
     def done(self):
-        hooks = load(self.path()).get("hooks") or {}
-        return all(any(self.ours(h) for g in hooks.get(e) or [] for h in g.get("hooks") or []) for e in ("SessionStart", "Stop"))
+        return all(len(hs) == 1 and works(hs[0].get("command"), hs[0]["args"], ["", str(V2), "hook", m])
+                   for hs, m in ((self.found("SessionStart"), "start"), (self.found("Stop"), "stop")))
+
+    def present(self):
+        return bool(self.found("SessionStart") or self.found("Stop"))
 
     def do(self):
         d = self.without(load(self.path()))
@@ -169,7 +189,11 @@ class Antigravity:
         return {"command": c[0], "args": c[1:]}
 
     def done(self):
-        return (load(self.path()).get("mcpServers") or {}).get(NAME) == self.entry()
+        e = (load(self.path()).get("mcpServers") or {}).get(NAME) or {}
+        return works(e.get("command"), e.get("args") or [], command("gemini"))
+
+    def present(self):
+        return NAME in (load(self.path()).get("mcpServers") or {})
 
     def do(self):
         d = load(self.path())
@@ -191,12 +215,19 @@ class AtSignIn:
     def available(self):
         return os.name == "nt" and bool(os.environ.get("APPDATA"))
 
-    def text(self):
-        exe, v2 = (str(p).replace("%", "%%") for p in (sys.executable, V2))
+    def text(self, exe=sys.executable):
+        exe, v2 = (str(p).replace("%", "%%") for p in (exe, V2))
         return f"@echo off\r\nchcp 65001 >nul\r\nstart \"Lairiat hub\" /min \"{exe}\" \"{v2}\" serve\r\n"
 
     def done(self):
-        return self.path().exists() and self.path().read_bytes() == self.text().encode("utf-8")
+        if not self.present():
+            return False
+        now = self.path().read_bytes().decode("utf-8", "replace")
+        exe = (re.search(r'/min "(.+?)"', now) or ["", ""])[1].replace("%%", "%")
+        return bool(exe) and Path(exe).exists() and now == self.text(exe)
+
+    def present(self):
+        return self.path().exists()
 
     def do(self):
         self.path().parent.mkdir(parents=True, exist_ok=True)
@@ -211,22 +242,22 @@ def steps():
             ByCommand("grok", "grok", "Grok Build", ("--scope", "user")), AtSignIn()]
 
 
-def state(step):
-    """'on', 'off', 'missing', or the reason it couldn't be read."""
+def state(step, any_trace=False):
+    """'on', 'off', 'missing', or the reason it couldn't be read. With any_trace, an entry that no longer works is 'on' too."""
     try:
-        return "missing" if not step.available() else "on" if step.done() else "off"
+        return "missing" if not step.available() else "on" if (step.present() if any_trace else step.done()) else "off"
     except (Problem, OSError) as e:
         return str(e)
 
 
 def main(yes=False, undo=False, ask=input, out=print):
-    failed = missing = 0
+    failed, missing = 0, {"Windows"}
     for s in steps():
-        now = state(s)
+        now = state(s, undo)
         if now == "missing":
-            if s.label != "Windows":
+            if s.label not in missing:
                 out(f"-  {s.label} isn't installed on this account. Skipped.")
-                missing += 1
+            missing.add(s.label)
             continue
         if now == ("off" if undo else "on"):
             out(f"ok {s.what}: already {'off' if undo else 'done'}.")

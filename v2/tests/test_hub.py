@@ -500,6 +500,16 @@ class Setup(unittest.TestCase):
         self.assertEqual(json.loads(settings.read_text(encoding="utf-8")), mine)
         self.assertEqual([setup.state(s) for s in on], ["off"] * len(on))
 
+    def test_undo_from_another_python_or_a_moved_folder_leaves_nothing(self):
+        self.go()
+        on = [s for s in setup.steps() if s.available()]
+        with unittest.mock.patch.object(sys, "executable", str(self.home / "other-python")):
+            self.assertEqual([setup.state(s) for s in on], ["on"] * len(on))     # the first Python still works
+        with unittest.mock.patch.object(setup, "V2", self.home / "moved"):
+            self.assertEqual([setup.state(s) for s in on], ["off"] * len(on))
+            self.assertEqual(self.go(undo=True)[0], 0)
+            self.assertEqual([setup.state(s, True) for s in on], ["off"] * len(on))
+
     def test_nothing_changes_without_a_yes(self):
         before = sorted(self.home.rglob("*"))
         self.go(answers=["", "n", "no", "", ""])
