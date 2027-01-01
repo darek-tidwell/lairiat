@@ -950,7 +950,7 @@ class LiveCalls(LiveBase):
 
     def test_stop_ends_the_exchange(self):
         self.ready("claude", "grok")
-        self.say(["claude"], "SAYS SLOW one, @grok")
+        self.say(["claude"], "SAYS SLOW-GROK one, @grok")
         a = until(lambda: [a for a in self.st.asks("grok") if a["state"] == "working"], 30)[0]
         self.assertEqual(self.screen("POST", f"/api/requests/{a['seq']}/drop", {"agent": "grok"})[0], 200)
         self.assertEqual(self.st.asks("grok"), [])

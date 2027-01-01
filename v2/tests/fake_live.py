@@ -51,7 +51,7 @@ def words(prompt):
     if "MUTE" in last:
         print("waiting on C:\\Users\\someone\\x for someone@example.com", file=sys.stderr, flush=True)
         time.sleep(20)
-    if "SLOW" in last:
+    if "SLOW" in last and not ("SLOW-GROK" in last and mode != "grok"):
         time.sleep(20)
     if "PINGPONG" in last:
         return f"{mode} says: ", "PINGPONG @" + ("grok" if mode == "claude" else "claude")
