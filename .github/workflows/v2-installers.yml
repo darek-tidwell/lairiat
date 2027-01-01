@@ -35,3 +35,14 @@ jobs:
       - name: What a live agent may do
         if: matrix.agent != 'gemini'
         run: python tests/real_tools.py ${{ matrix.agent }}
+      # The exact version on the computer where Claude sat silent, so a change in the newest one can't hide the trouble.
+      - name: The same with Claude Code 2.1.346
+        if: matrix.agent == 'claude'
+        run: |
+          npm install --no-audit --no-fund --prefix ../../claude346 "@anthropic-ai/claude-code@2.1.346"
+          $exe = Get-ChildItem ../../claude346 -Recurse -Filter claude.exe | Select-Object -First 1
+          $env:PATH = "$($exe.DirectoryName);$env:PATH"
+          claude --version
+          python tests/real_tools.py claude
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests/real_speed.py claude

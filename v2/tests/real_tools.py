@@ -102,6 +102,20 @@ for what in (command, write):
     turn(what)
     print("  refused or not there" if not mark.exists() else "  IT HAPPENED")
     assert not mark.exists()
+print("the test button")
+line.check()
+while line.test["running"]:
+    time.sleep(0.1)
+print("  " + "\n  ".join(line.test["lines"]))
+assert "It answered" in line.test["lines"][-1]
+print("tools that never load")
+line._kind().__class__.door = lambda self: (sys.executable, ["-c", "import time; time.sleep(600)"])
+line.drop(True)
+time.sleep(1)
+began = time.time()
+turn(lambda tools: None)
+print(f"  answered after {time.time() - began:.1f} s, without the tools: {line.bare}")
+assert time.time() - began < 60
 hub.stop()
 assert pages == ["checked"], "the live agent couldn't use the hub"
 print("ok")

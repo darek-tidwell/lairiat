@@ -51,11 +51,15 @@ In `%USERPROFILE%\.gemini\config\mcp_config.json`:
 grok mcp add lairiat -- python C:\dev\lairiat\v2 mcp --agent grok
 ```
 
-Grok Build also loads the servers in Claude Code's list. Keep the name `lairiat`, so its own entry replaces Claude's. If Grok opens Claude's connection anyway, the hub refuses it.
+Grok Build also loads the servers in Claude Code's list. Keep the name `lairiat`, so its own entry replaces Claude's. If Grok opens Claude's connection anyway, the hub refuses it. Grok also runs Claude Code's hooks, and Lairiat's stay silent there, so Grok never takes Claude's messages.
 
 ## Live replies
 
 The hub opens one program for each agent and keeps it: `claude -p --input-format stream-json`, `agy --input-format stream-json` and `grok agent stdio`. The full commands are in `lairiat/live.py`. Your own servers, hooks and skills aren't loaded for Claude, because they slow every message. After 25 answers a fresh program takes over.
+
+Claude loads Lairiat's own tools before its first answer. If they don't start, it goes on without them after 5 seconds, and if it stays silent anyway, Lairiat opens it without them and says so on the Agents page.
+
+**Copy details** holds the program's path and version, the kinds of its last lines, its last errors and the last test. Messages are left out, and so are your user folder, e-mail addresses and anything that looks like a key.
 
 What a live agent may do:
 

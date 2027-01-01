@@ -275,6 +275,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         line.retry()
         self._send(200, {"ok": True})
 
+    def test(self, who, q, body):
+        self._operator_only(who)
+        line = self.server.hub.live.lines.get(str(body.get("agent") or ""))
+        if not line:
+            raise Refused("No such agent.", 404)
+        line.check()
+        self._send(200, {"ok": True})
+
     def wait(self, who, q, body):
         agent = q.get("agent") or who
         if who not in (agent, OPERATOR) or agent not in self.server.hub.store.presence:
@@ -300,7 +308,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         only = ("waiting", "seen") if state == "working" else ("waiting", "seen", "working", "stuck")
         if state == "working" and body.get("renew"):
             only = ("working",)
-        self._send(200, self.server.hub.store.move(int(seq), agent, state, str(body.get("note") or ""), only))
+        self._send(200, self.server.hub.store.move(int(seq), agent, state, str(body.get("note") or ""), only, by=self._seat(who) or "session"))
 
     def beat(self, who, q, body):
         if who in self.server.hub.store.presence:
@@ -339,7 +347,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def any_session(self, who, q, body, seq):
         self._operator_only(who)
-        self._send(200, self.server.hub.store.open_to_any(int(seq), str(body.get("agent") or "")))
+        self._send(200, self.server.hub.live.answer_now(int(seq), str(body.get("agent") or ""), session_name(body.get("seat"))))
+
+    def details(self, who, q, body):
+        self._operator_only(who)
+        line = self.server.hub.live.lines.get(q.get("agent") or "")
+        if not line:
+            raise Refused("No such agent.", 404)
+        self._send(200, {"text": line.details()})
 
     def read_setup(self, who, q, body):
         self._operator_only(who)
@@ -421,7 +436,7 @@ ROUTES = [
     ("GET", r"/api/wait", Handler.wait), ("GET", r"/api/requests", Handler.list_asks),
     ("POST", r"/api/requests/(\d+)/(claim|release|fail|drop|done)", Handler.move_ask),
     ("POST", r"/api/requests/(\d+)/any", Handler.any_session), ("GET", r"/api/requests/(\d+)/answers", Handler.answers),
-    ("POST", r"/api/retry", Handler.retry),
+    ("POST", r"/api/retry", Handler.retry), ("POST", r"/api/test", Handler.test), ("GET", r"/api/details", Handler.details),
     ("GET", r"/api/who", Handler.who_is_open), ("POST", r"/api/name", Handler.name_session), ("POST", r"/api/leave", Handler.leave),
     ("GET", r"/api/setup", Handler.read_setup), ("POST", r"/api/setup", Handler.do_setup),
     ("POST", r"/api/(install|skip|open)", Handler.install),
@@ -460,7 +475,8 @@ class Hub:
         st = self.store
         with st.cond:
             now = {"epoch": st.epoch, "tick": st.ticks, "messages": st.messages(limit=200), "requests": st.asks(),
-                   "memory": st.memory_list(), "paused": bool(st.setting("paused")),
+                   "memory": st.memory_list(), "paused": bool(st.setting("paused")), "began": self.live.began,
+                   "wanted": sorted(self.live.wanted),
                    "writing": [{"seq": s, "agent": a, "text": t} for (s, a), t in st.writing.items()]}
             agents = []
             for n, a in self.cfg.agents.items():

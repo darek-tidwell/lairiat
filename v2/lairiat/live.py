@@ -18,6 +18,7 @@ import queue
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -30,6 +31,8 @@ V2 = Path(__file__).resolve().parent.parent
 API_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "XAI_API_KEY", "GROK_CODE_XAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "CLAUDECODE")
 SIGN_IN = re.compile(r"not (logged|signed) in|log ?in\b|sign ?in\b|authenticat|unauthori[sz]ed|oauth|token (has )?expired", re.I)
 TURNS = 25                  # then a fresh program takes over, so a long history can't slow it down
+QUIET_SECONDS = 20          # a program that has shown no sign at all of a message by now is stuck, so it gets a fresh start
+SLOW_SECONDS = 15           # no words by now: the screen says what the program last did
 SHOW_SECONDS = 0.06         # how often the screen gets the words written so far
 HOW = ("You are in a live chat, so answer at once. Keep it short unless the request needs more, and look things up only when you have to. "
        "Write only the answer: it is posted exactly as you write it. You can read files here and use the hub's tools, such as hub_ask to ask another "
@@ -68,6 +71,21 @@ def trouble(text):
     return NeedsSignIn(text) if SIGN_IN.search(text) else RuntimeError(text)
 
 
+def clean(text):
+    """A program's own words, without what belongs to the person: their folder, addresses and anything that looks like a key."""
+    text = str(text or "")
+    for h in {os.path.expanduser("~"), os.environ.get("USERPROFILE") or "", tempfile.gettempdir()}:
+        if len(h) > 3:
+            text = re.sub(re.escape(h), "~", text, flags=re.I)
+    text = re.sub(r"(?i)\b[a-z]:[\\/]+users[\\/]+[^\\/\s\"']+", "~", text)
+    text = re.sub(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", "[address]", text)
+    return re.sub(r"\b(?=[\w-]*\d)[\w-]{24,}\b", "[id]", text)
+
+
+class Silent(Died):
+    """It took the message and never showed a sign of it."""
+
+
 class Program:
     """One open program that speaks JSON, a line at a time."""
     name = program = ""
@@ -76,6 +94,8 @@ class Program:
     def __init__(self, hub, agent, cfg):
         self.hub, self.agent, self.cfg = hub, agent, cfg
         self.p, self.lines, self.errors, self.turns = None, queue.Queue(), collections.deque(maxlen=20), 0
+        self.asked, self.heard, self.signs = None, False, collections.deque(maxlen=8)
+        self.less = ()                                    # parts of the command line to leave out
         self.work = Path(cfg.get("cwd") or hub.cfg.data / "work" / agent)
 
     def env(self):
@@ -87,8 +107,12 @@ class Program:
         """How the program starts Lairiat's own tools, so a live agent can reach the others and the shared memory."""
         return sys.executable, [str(V2), "mcp", "--agent", self.agent]
 
-    def argv(self, mode):
+    def groups(self, mode):
+        """The command line in named parts, so the test can leave one out and say which of them is the trouble."""
         raise NotImplementedError
+
+    def argv(self, mode):
+        return [x for name, part in self.groups(mode) if name not in self.less for x in part]
 
     def flags(self):
         return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
@@ -153,12 +177,34 @@ class Program:
             except queue.Empty:
                 if not going():
                     raise Stopped()
+                if self.asked and not self.heard and time.monotonic() - self.asked > float(self.cfg.get("quiet_seconds", QUIET_SECONDS)):
+                    raise Silent(f"{self.program} took the message and then showed no sign of it. " + " ".join(list(self.errors)[-2:]))
                 if time.monotonic() > until:
                     raise RuntimeError("No answer in time, so it was stopped.")
                 continue
             if d is None:
                 raise self.ended()
+            self.heard = True
+            sign = self.sign(d)
+            if sign and (not self.signs or self.signs[-1] != sign):
+                self.signs.append(sign)
             return d
+
+    @staticmethod
+    def sign(d):
+        """What kind of line this was. Only ever the program's own labels, never what anybody wrote."""
+        e, s, p = (x if isinstance(x, dict) else {} for x in (d.get("event"), d.get("step_update"), d.get("params")))
+        retry = f"{d.get('error')} {d.get('error_status') or ''}".strip() if d.get("subtype") == "api_retry" else ""
+        parts = [d.get("type"), d.get("subtype"), e.get("type"), d["event"] if isinstance(d.get("event"), str) else "", s.get("step_type"), d.get("method"),
+                 (p.get("update") or {}).get("sessionUpdate") if isinstance(p.get("update"), dict) else "", retry]
+        return " ".join(str(x) for x in parts if x)[:80]
+
+    def hand(self, text, show, going, until):
+        self.asked, self.heard = time.monotonic(), False
+        try:
+            return self.ask(text, show, going, until)
+        finally:
+            self.asked = None
 
     def hello(self):
         pass
@@ -195,16 +241,24 @@ class Program:
 class Claude(Program):
     program = "claude"
 
-    def argv(self, mode):
+    def env(self):
+        # It loads Lairiat's tools before its first answer and waits 30 seconds for them, in silence. They take well under one.
+        return {"MCP_TIMEOUT": "5000", "CLAUDE_CODE_MCP_STARTUP_WAIT_MS": "5000", **super().env()}
+
+    def groups(self, mode):
         door = self.hub.cfg.data / "live-claude.json"
         exe, args = self.door()
         atomic_write(door, json.dumps({"mcpServers": {"lairiat": {"type": "stdio", "command": exe, "args": args, "env": {
             "LAIRIAT_LIVE": "1", "LAIRIAT_DATA": str(self.hub.cfg.data), "LAIRIAT_PORT": str(self.hub.port())}}}}))
-        return ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+        return [("", ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "dontAsk"]),
                 # Only what a chat reply needs: the person's other servers, hooks and skills would be loaded and sent with every message.
-                "--strict-mcp-config", "--mcp-config", str(door), "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence",
-                "--tools", "Read,Grep,Glob", "--allowedTools", "mcp__lairiat", "--permission-mode", "dontAsk",
-                *(self.cfg.get("fast", ["--model", "haiku"]) if mode == "fast" else self.cfg.get("full", []))]
+                ("Lairiat's own tools", ["--mcp-config", str(door), "--allowedTools", "mcp__lairiat"]),
+                ("leaving out your other servers", ["--strict-mcp-config"]),
+                ("leaving out your settings", ["--setting-sources", ""]),
+                ("leaving out skills", ["--disable-slash-commands"]),
+                ("not keeping a transcript", ["--no-session-persistence"]),
+                ("the tool limit", ["--tools", "Read,Grep,Glob"]),
+                ("the speed setting", self.cfg.get("fast", ["--model", "haiku"]) if mode == "fast" else self.cfg.get("full", []))]
 
     def hello(self):
         # It says nothing until the first message, so ask the same program whether it is signed in.
@@ -238,9 +292,10 @@ class Claude(Program):
 class Antigravity(Program):
     program = "agy"
 
-    def argv(self, mode):
+    def groups(self, mode):
         extra = self.cfg.get("fast") if mode == "fast" else self.cfg.get("full", [])
-        return ["--input-format", "stream-json", "--output-format", "stream-json", "--mode", "accept-edits", *(self.quick() if extra is None else extra)]
+        return [("", ["--input-format", "stream-json", "--output-format", "stream-json"]), ("the edit setting", ["--mode", "accept-edits"]),
+                ("the speed setting", self.quick() if extra is None else extra)]
 
     def quick(self):
         """The quickest Gemini this account is offered. The names change, so they come from the program itself."""
@@ -296,11 +351,11 @@ class Grok(Program):
     PROFILE = ("---\nname: lairiat\ndescription: Answers in the Lairiat hub\ntools:\n  - read_file\n  - grep\n  - list_dir\n  - Read\n  - Grep\n  - Glob\n---\n"
                "You answer messages in a chat on this computer, shared by one person and several AI agents.\n")
 
-    def argv(self, mode):
+    def groups(self, mode):
         profile = self.hub.cfg.data / "live-grok.md"
         atomic_write(profile, self.PROFILE)
-        return ["agent", "--no-leader", "--agent-profile", str(profile),
-                *(self.cfg.get("fast", ["--reasoning-effort", "low"]) if mode == "fast" else self.cfg.get("full", [])), "stdio"]
+        return [("", ["agent", "--no-leader"]), ("Lairiat's profile", ["--agent-profile", str(profile)]),
+                ("the speed setting", self.cfg.get("fast", ["--reasoning-effort", "low"]) if mode == "fast" else self.cfg.get("full", [])), ("", ["stdio"])]
 
     def hello(self):
         self.ids, self.session, self.refused, end = 0, None, "", time.monotonic() + 30
@@ -308,7 +363,7 @@ class Grok(Program):
                                  "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}}, None, lambda: True, end)
         exe, args = self.door()
         env = {"LAIRIAT_LIVE": "1", "LAIRIAT_DATA": str(self.hub.cfg.data), "LAIRIAT_PORT": str(self.hub.port())}
-        self.session = self.call("session/new", {"cwd": str(self.work), "_meta": {"yoloMode": False}, "mcpServers": [
+        self.session = self.call("session/new", {"cwd": str(self.work), "_meta": {"yoloMode": False}, "mcpServers": [] if "Lairiat's own tools" in self.less else [
             {"name": "lairiat", "command": exe, "args": args, "env": [{"name": k, "value": v} for k, v in env.items()]}]}, None, lambda: True, end)["sessionId"]
 
     def call(self, method, params, hear, going, until):
@@ -372,7 +427,11 @@ class Line:
         self.hub, self.agent = hub, agent
         self.prog, self.ask, self.seen = None, None, {}
         self.state, self.why, self.since, self.model = "off", "", time.time(), ""
+        self.stopping = threading.Event()
         self.again, self.mode_open, self.from_agents, self.plain = 0, None, collections.deque(), False
+        self.bare = False                                 # its last program never got past loading Lairiat's tools, so go without them
+        self.version, self.test = "", None                # what --version said, and the last test: {running, lines}
+        self.slow, self.tries, self.past = "", collections.Counter(), {"signs": [], "errors": []}
         self.opened = None                                # seconds the last opening took
 
     @property
@@ -381,7 +440,84 @@ class Line:
 
     def status(self):
         return {"on": bool(self.cfg.get("enabled")), "state": self.state, "why": self.why, "since": int(self.since * 1000), "mode": self.cfg.get("mode", "fast"),
-                "program": Program.command(self._kind())[0], "opened": self.opened}
+                "program": Program.command(self._kind())[0], "opened": self.opened, "slow": self.slow, "path": clean(which(Program.command(self._kind())[0]) or ""), "version": self.version, "test": self.test, "bare": self.bare}
+
+    def ask_version(self, w):
+        if not which(w.command()[0]):
+            return "not found"
+        try:
+            w.work.mkdir(parents=True, exist_ok=True)
+            r = w.run("--version", timeout=8)
+            self.version = clean((r.stdout or r.stderr).strip().split("\n")[0][:60])
+        except (OSError, subprocess.SubprocessError) as e:
+            return f"no answer to --version ({type(e).__name__})"
+        return self.version
+
+    def check(self):
+        """Ask the real program for one word, the way live replies do. If that fails, leave out one part of the command at a time, to
+        find the part that stops it. Each try is one tiny message on the person's plan, so it runs only when they press for it."""
+        if self.test and self.test["running"]:
+            return
+        self.test = {"running": True, "lines": []}
+        threading.Thread(target=self._check, daemon=True).start()
+
+    def _check(self):
+        mode, wait = self.cfg.get("mode", "fast"), float(self.cfg.get("quiet_seconds", QUIET_SECONDS)) + 10
+
+        def line(text, done=False):
+            self.test = {"running": not done, "lines": [*self.test["lines"], clean(text)[:300]]}
+            self.tell()
+
+        def go(less):
+            p, began = self._kind(), time.monotonic()
+            p.less = less
+            try:
+                p.open(mode)
+                p.hand("Reply with the one word: ready", lambda t: None, lambda: not self.stopping.is_set(), time.monotonic() + wait)
+                return f"{time.monotonic() - began:.1f} s", ""
+            except Exception as e:
+                return "", f"{str(e)[:160] or type(e).__name__} (last sign: {p.signs[-1] if p.signs else 'none'})"
+            finally:
+                p.close(True)
+        w = self._kind()
+        path = which(w.command()[0])
+        if not path:
+            return line(f"The {w.command()[0]} program isn't installed on this account.", True)
+        line(f"Found {path}, {self.ask_version(w)}")
+        took, why = go(())
+        if took:
+            self.bare = False
+            return line(f"It answered, in {took} with the opening. Live replies should work.", True)
+        line(f"No answer the usual way: {why}")
+        names = [n for n in dict.fromkeys(n for n, part in w.groups(mode) if n and part)] + (["Lairiat's own tools"] if isinstance(w, Grok) else [])
+        for less in [tuple(names), *((n,) for n in names)]:
+            took, why = go(less)
+            what = "everything extra" if len(less) > 1 else less[0]
+            line(f"Without {what}: " + (f"answered in {took}" if took else why))
+            if len(less) > 1 and not took:
+                return line("Even the plain program doesn't answer, so the trouble is the program, its sign-in or the connection, not Lairiat's settings.", True)
+            if took and len(less) == 1:
+                return line(f"The part that stops it is: {what}.", True)
+        line("It answers only without two or more of these together.", True)
+
+    def tell(self):
+        with self.hub.store.cond:
+            if not self.hub.store.closed:
+                self.hub.store._emit("agent", {"name": self.agent, "line": self.status()})
+
+    def details(self):
+        """What to send along when something is wrong. No message text, and nothing that says whose computer it is."""
+        w = self._kind()
+        c, version = w.command(), self.ask_version(w)
+        now = {"signs": list(self.prog.signs), "errors": list(self.prog.errors)} if self.prog else self.past
+        open_ = [a for a in self.hub.store.asks(self.agent) if a["state"] in ("waiting", "seen", "working", "stuck")]
+        return clean("\n".join([
+            f"Lairiat {__version__}, {sys.platform}, Python {sys.version.split()[0]}", f"{self.agent}: {self.state}{', ' + self.why if self.why else ''}",
+            f"program: {which(c[0]) or c[0]}, {version}; opened in {self.opened} s; {self.cfg.get('mode', 'fast')}{', without the quick setting' if self.plain else ''}",
+            "last signs: " + (" > ".join(now["signs"]) or "none"), "last errors: " + (" | ".join(x[:300] for x in now["errors"][-4:]) or "none"),
+            "last test: " + (" / ".join(self.test["lines"]) if self.test else "not run"), f"open sessions: {len(self.hub.store.open_seats(self.agent))}",
+            "requests: " + (", ".join(f"{a['state']}{' by ' + ('live' if a['taker'] == 'live' else 'an open session') if a['state'] == 'working' else ''}"
+                                      f"{' (' + a['note'][:200] + ')' if a['note'] else ''}" for a in open_[-6:]) or "none")]))
 
     def _kind(self):
         return KINDS[self.cfg["kind"]](self.hub, self.agent, self.cfg)
@@ -392,8 +528,9 @@ class Line:
         self.state, self.why, self.since = state, why, time.time()
         st = self.hub.store
         with st.cond:
-            # While the line is up it takes the requests that are for the agent in general. Open sessions get those that name them.
-            (st.taken.add if state in ("starting", "ready", "answering") else st.taken.discard)(self.agent)
+            # While live replies are on, the requests for the agent in general are theirs, up or not. An open session that quietly took
+            # them along is how three messages once sat on "working" with nobody saying a word.
+            (st.taken.discard if state == "off" else st.taken.add)(self.agent)
             if not st.closed:
                 st._emit("agent", {"name": self.agent, "line": self.status()})
 
@@ -404,11 +541,14 @@ class Line:
 
     def drop(self, at_once=False):
         if self.prog:
+            self.past = {"signs": list(self.prog.signs), "errors": list(self.prog.errors)}
             self.prog.close(at_once)
         self.prog, self.seen = None, {}
 
     def waiting(self):
-        return [a for a in self.hub.store.asks(self.agent, seat="") if a["state"] == "waiting"]
+        """What to answer now. A message from before the hub started waits for the person to say it's still wanted."""
+        live = self.hub.live
+        return [a for a in self.hub.store.asks(self.agent, seat="") if a["state"] == "waiting" and (a["created"] >= live.began or a["seq"] in live.wanted)]
 
     def run(self, stop):
         st, self.stopping = self.hub.store, stop
@@ -477,9 +617,11 @@ class Line:
             self.say("starting")
         mode = self.cfg.get("mode", "fast")
         prog = self._kind()
+        prog.less = ("Lairiat's own tools",) if self.bare else ()
         try:
             prog.open("full" if self.plain else mode)
         except Exception as e:
+            self.past = {"signs": list(prog.signs), "errors": list(prog.errors)}
             prog.close()
             if isinstance(e, NeedsSignIn):
                 self.again = time.time() + 5
@@ -493,6 +635,8 @@ class Line:
             return False
         self.prog, self.mode_open, self.opened = prog, mode, round(time.time() - began, 2)
         self.say("ready")
+        if not self.version:
+            threading.Thread(target=lambda: (self.ask_version(self._kind()), self.tell()), daemon=True).start()
         return True
 
     def prompt(self, a):
@@ -505,40 +649,43 @@ class Line:
     def answer(self, a):
         st, seq, prog = self.hub.store, a["seq"], self.prog
         try:
-            st.move(seq, self.agent, "working", "", ("waiting", "seen"))
+            st.move(seq, self.agent, "working", "", ("waiting", "seen"), by="live")
         except Refused:
             return                                        # an open session was quicker, or it was dropped
         self.ask = seq
         self.say("answering")
-        t, last = {"first": None}, [0.0, ""]
+        t, last, given = {"first": None}, [0.0, ""], time.monotonic()
+        t["wait"] = max(0, int(time.time() * 1000) - a["created"])      # before the agent had it: closed, busy or signed out
 
         def since():
-            return max(0, int(time.time() * 1000) - a["created"])
+            return int((time.monotonic() - given) * 1000)
 
         def show(text):
             if not text.strip():
                 return
             if t["first"] is None:
                 t["first"] = since()
+                self.note("")
             now = time.monotonic()
             if now - last[0] >= SHOW_SECONDS:
                 last[:] = [now, text]
                 st.typing(seq, self.agent, text)
 
         def going():
+            if t["first"] is None and since() > float(self.cfg.get("slow_seconds", SLOW_SECONDS)) * 1000:
+                self.note(prog.signs[-1] if prog.heard and prog.signs else "no sign yet")
             now = st._ask(seq, self.agent)
             return not st.closed and not self.stopping.is_set() and bool(now) and now["state"] == "working" and not st.setting("paused") and bool(self.cfg.get("enabled"))
 
         ok = False
         try:
             text = self.prompt(a)
-            t["hub"] = since()
             limit = float(self.cfg.get("timeout_seconds", 540))
-            reply = prog.ask(text, show, going, time.monotonic() + limit)
+            reply = prog.hand(text, show, going, time.monotonic() + limit)
             if not reply.strip():
                 raise RuntimeError("It finished without an answer.")
             prog.turns += 1
-            took = {"hub": t["hub"], "first": t["first"] if t["first"] is not None else since(), "total": since()}
+            took = {"wait": t["wait"], "first": t["first"] if t["first"] is not None else since(), "total": since()}
             if going():
                 st.post(self.agent, [], reply, kind="result", reply_to=seq, door="live", took=took)
             ok = True
@@ -550,19 +697,31 @@ class Line:
             self.again = time.time() + 5
             self.say("signin", str(e)[:300])
         except Died as e:
-            now = st._ask(seq, self.agent)
-            if now and now["attempts"] < 2:
+            self.tries[seq] += 1
+            self.bare = self.bare or isinstance(e, Silent)
+            if self.tries[seq] < 2:
                 self._back(seq, "")                       # once more, on a fresh program
             else:
+                self.bare = False                         # it was quiet without the tools as well, so they aren't the trouble
                 self._stuck(seq, str(e))
         except (RuntimeError, Refused) as e:
-            self._stuck(seq, str(e))
+            if re.search(r"\bmodel\b", str(e), re.I) and self.mode_open == "fast" and not self.plain:
+                self.plain = True                         # this plan doesn't have the light model: use the usual one
+                self._back(seq, "")
+            else:
+                self._stuck(seq, str(e))
         finally:
             self.ask = None
+            self.note("")
             if not ok or prog.turns >= int(self.cfg.get("turns", TURNS)):
                 self.drop(not ok)
             elif not st.closed:
                 self.say("ready")
+
+    def note(self, text):
+        if text != self.slow:
+            self.slow = text
+            self.tell()
 
     def _back(self, seq, note):
         try:
@@ -572,14 +731,14 @@ class Line:
 
     def _stuck(self, seq, note):
         try:
-            self.hub.store.move(seq, self.agent, "stuck", note[:500], ("working",))
+            self.hub.store.move(seq, self.agent, "stuck", clean(note)[:500], ("working",))
         except Refused:
             pass
 
 
 class Lines:
     def __init__(self, hub):
-        self.hub, self._stop = hub, threading.Event()
+        self.hub, self._stop, self.began, self.wanted = hub, threading.Event(), int(time.time() * 1000), set()
         self.lines = {n: Line(hub, n) for n, a in hub.cfg.agents.items() if (a.get("live") or {}).get("kind") in KINDS}
 
     def start(self):
@@ -595,6 +754,16 @@ class Lines:
             t.join(5)
         for line in self.lines.values():
             line.drop(True)
+
+    def answer_now(self, seq, agent, seat=""):
+        """The person wants this one answered: again, after all, or by the open session they picked."""
+        a = self.hub.store.open_to_any(seq, agent, seat)
+        line = self.lines.get(agent)
+        if line and not seat:
+            self.wanted.add(seq)
+            line.tries.pop(seq, None)
+            line.retry()
+        return a
 
     def set(self, agent, **changes):
         if agent not in self.lines:

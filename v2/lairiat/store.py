@@ -60,9 +60,11 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
-        for table, col in (("messages", "seat"), ("messages", "seats"), ("messages", "took"), ("asks", "seat")):      # added after the first draft
+        for table, col in (("messages", "seat"), ("messages", "seats"), ("messages", "took"), ("asks", "seat"), ("asks", "taker")):      # added after the first draft
             if col not in {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+        # Whoever had these when the hub stopped has lost the line. An open session that still finishes one can answer it all the same.
+        self.db.execute("UPDATE asks SET state='waiting',lease_until=NULL,taker='',note='' WHERE state IN ('seen','working') AND agent<>?", (OPERATOR,))
         self.cond = threading.Condition(threading.RLock())
         self.ring = collections.deque(maxlen=ring)      # live events for the screen and for waiting agents
         self.ticks = 0                                  # numbers live events; restarts at a fresh epoch
@@ -242,7 +244,7 @@ class Store:
             d["options"] = json.loads(d["options"])
         return out[::-1]
 
-    def move(self, seq, agent, state, note="", only_from=None):
+    def move(self, seq, agent, state, note="", only_from=None, by=""):
         """waiting -> seen -> working -> done | stuck. `working` carries a lease, so a crash can't hide a request."""
         with self._tx():
             a = self._ask(seq, agent)
@@ -259,9 +261,9 @@ class Store:
                                 (t, t + SEEN_MS, seq, agent))
             elif state == "working":
                 fresh = a["state"] != "working"
-                self.db.execute("UPDATE asks SET state='working',seen=COALESCE(seen,?),claimed=?,lease_until=?,attempts=attempts+?,note=?"
+                self.db.execute("UPDATE asks SET state='working',seen=COALESCE(seen,?),claimed=?,lease_until=?,attempts=attempts+?,note=?,taker=?"
                                 " WHERE seq=? AND agent=?",
-                                (t, t if fresh else a["claimed"], t + self.lease_ms, int(fresh), note, seq, agent))
+                                (t, t if fresh else a["claimed"], t + self.lease_ms, int(fresh), note, by or a["taker"], seq, agent))
             elif state in ("done", "stuck", "dropped"):
                 self.db.execute("UPDATE asks SET state=?,closed=?,lease_until=NULL,note=? WHERE seq=? AND agent=?",
                                 (state, t, note[:500], seq, agent))
@@ -291,13 +293,14 @@ class Store:
                 self.cond.wait(rest)
             return [], []
 
-    def open_to_any(self, seq, agent):
-        """A request that named one session goes to whichever session of that agent is free."""
+    def open_to_any(self, seq, agent, seat=""):
+        """Back in the queue: for whoever answers for that agent, or for the one open session named."""
         with self._tx():
             a = self._ask(seq, agent)
             if not a or a["state"] not in OPEN + ("stuck",):
                 raise Refused("That request isn't open.", 409)
-            self.db.execute("UPDATE asks SET seat='',state='waiting',lease_until=NULL,closed=NULL,note='' WHERE seq=? AND agent=?", (seq, agent))
+            self.db.execute("UPDATE asks SET seat=?,taker='',attempts=0,state='waiting',lease_until=NULL,closed=NULL,note='' WHERE seq=? AND agent=?", (seat, seq, agent))
+            self.writing.pop((seq, agent), None)
             a = self._ask(seq, agent)
             self._emit("ask", a)
             return a
@@ -345,7 +348,7 @@ class Store:
                         (agent, *states, seat or "-", agent not in self.taken)).fetchall()
                     if rows:
                         for r in rows:
-                            self.move(r["seq"], agent, "working" if claim else "seen")
+                            self.move(r["seq"], agent, "working" if claim else "seen", by=seat or how or "session")
                         want = {r["seq"] for r in rows}
                         return [a for a in self.asks(agent) if a["seq"] in want]
                     left = end - time.monotonic()

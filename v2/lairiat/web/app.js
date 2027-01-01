@@ -2,7 +2,7 @@
 {
 const $ = id => document.getElementById(id);
 const S = {agents: new Map(), msgs: new Map(), asks: new Map(), pages: [], projects: [], me: 'you', label: 'You', view: 'talk',
-  to: new Set(), re: null, only: '', who: '', q: '', found: null, newer: 0, page: null, bridge: '', setup: null, writing: new Map()};
+  to: new Set(), re: null, only: '', who: '', q: '', found: null, newer: 0, page: null, bridge: '', setup: null, writing: new Map(), began: 0, wanted: new Set()};
 const OPEN = ['waiting', 'seen', 'working', 'stuck'];
 
 /* ---- small helpers ---- */
@@ -94,32 +94,45 @@ function rich(text) {
 // Why a request is still waiting, and the one press that moves it on. An agent that isn't answering must never look like one that is.
 function holdup(a) {
   const x = S.agents.get(a.agent), line = x?.line, n = label(a.agent); if (!x) return null;
-  const btn = (text, fn) => h('button.fix', {type: 'button', onclick: e => { e.target.disabled = true; fn().catch(err => { e.target.disabled = false; oops(err); }); }}, text);
-  const any = () => btn(`Let any ${n} answer`, () => api('POST', `/api/requests/${a.seq}/any`, {agent: a.agent}));
+  const btn = (text, fn) => h('button.fix', {type: 'button', onclick: async e => { const b = e.target; b.disabled = true; oops(); try { await fn(b); } catch (err) { oops(err); } b.disabled = false; }}, text);
+  const again = (text, seat) => btn(text, () => { S.wanted.add(a.seq); return api('POST', `/api/requests/${a.seq}/any`, {agent: a.agent, seat}); });
+  const any = () => again(`Let any ${n} answer`), details = () => btn('Copy details', async b => copy((await api('GET', `/api/details?agent=${a.agent}`)).text, b));
+  const sessions = () => seatsOf(a.agent).slice(0, 2).map(s => again(`Give it to your open session ${s.name}`, s.name));
+  if (a.state === 'stuck') return line ? [again('Try again'), details()] : [again('Try again')];
+  if (a.state === 'working') return line && a.taker && a.taker !== 'live' ? [`Your open ${n} session ${a.taker} took it, and may be waiting for an OK in its own window.`, line.on ? again('Answer it here instead') : null] : null;
+  if (a.created < S.began && ['ready', 'answering', 'starting'].includes(line?.state) && !a.seat && !S.wanted.has(a.seq)) return ['Sent before Lairiat last started, so it’s on hold.', again('Answer it now'), btn('Drop', () => api('POST', `/api/requests/${a.seq}/drop`, {agent: a.agent}))];
   if (a.seat) { const s = seatsOf(a.agent).find(s => s.name === a.seat); return s?.live ? null : [s ? `${a.seat} is busy or idle, and looks here when it finishes its turn.` : `No open ${n} session is called ${a.seat}.`, any()]; }
   if (!line) return x.wake || x.live ? null : [`${n} isn’t listening, and waking it is off.`, btn('See Agents', async () => show('agents'))];
   return {off: () => [`Live replies are off for ${n}, so only an open session can answer.`, btn('Turn on', () => api('POST', '/api/settings', {live: {[a.agent]: true}}))],
-    missing: () => S.setup?.agents[a.agent]?.installing ? [`Installing ${n}’s program.`] : [`The “${line.program}” program isn’t installed here, so ${n} can’t answer.`, btn('Set it up', async () => openSetup())],
+    missing: () => S.setup?.agents[a.agent]?.installing ? [`Installing ${n}’s program.`] : [`The “${line.program}” program isn’t installed here, so ${n} can’t answer.`, btn('Set it up', async () => { await loadSetup(); openSetup(); }), ...sessions()],
     starting: () => [`Opening ${n}.`],
-    signin: () => [`${n} needs you to sign in once.`, S.setup?.can_open ? btn('Open it to sign in', () => api('POST', '/api/open', {agent: a.agent})) : `Run “${line.program}” in a terminal.`, btn('Try again', () => api('POST', '/api/retry', {agent: a.agent}))],
-    failed: () => [`${n} couldn’t start: ${line.why}`, btn('Try again', () => api('POST', '/api/retry', {agent: a.agent}))],
+    signin: () => [`${n} needs you to sign in once.`, S.setup?.can_open ? btn('Open it to sign in', () => api('POST', '/api/open', {agent: a.agent})) : `Run “${line.program}” in a terminal.`, btn('Try again', () => api('POST', '/api/retry', {agent: a.agent})), ...sessions()],
+    failed: () => [`${n} couldn’t start: ${line.why}`, btn('Try again', () => api('POST', '/api/retry', {agent: a.agent})), details(), ...sessions()],
     paused: () => ['Replies are paused.', btn('Resume', () => api('POST', '/api/settings', {paused: false}))],
     answering: () => [`${n} is on another request first.`], ready: () => [`Agents have asked ${n} a lot this hour, so this one waits its turn.`]}[line.state]?.() || null;
 }
 const secs = ms => `${(ms / 1000).toFixed(ms < 9950 ? 1 : 0)}s`;
 function speed(t) {      // the one number worth reading when an answer felt slow: whose seconds they were
-  return h('span', {title: `Lairiat handed it over in ${secs(t.hub)}. First words after ${secs(t.first)}, finished after ${secs(t.total)}.`}, `first words in ${secs(t.first)}, done in ${secs(t.total)}`);
+  return h('span', {title: 'Counted from when the agent got your message'}, `${t.wait > 2000 ? `waited ${span(t.wait)}, then ` : ''}first words in ${secs(t.first)}, done in ${secs(t.total)}`);
+}
+// The first version counted from when the message was sent, so one that had been waiting looked like an hour of thinking.
+const fair = t => t && t.wait == null ? {wait: t.hub, first: Math.max(0, t.first - t.hub), total: Math.max(0, t.total - t.hub)} : t;
+function slowly(a, x, last) {
+  const n = label(a.agent), b = (text, fn) => h('button.fix', {type: 'button', onclick: async e => { try { await fn(e.target); } catch (err) { oops(err); } }}, text);
+  return h('div.slow', {}, h('p', {}, last === 'no sign yet' ? `No sign from ${n} yet. After 20 seconds without one, Lairiat starts it afresh by itself, once.` : `No words yet, but ${n} is running. Its last sign was “${last}”.`),
+    h('div.row', {}, b('Try again', () => api('POST', `/api/requests/${a.seq}/any`, {agent: a.agent})), b('Stop', () => api('POST', `/api/requests/${a.seq}/drop`, {agent: a.agent})),
+      b('Copy details', async t => copy((await api('GET', `/api/details?agent=${a.agent}`)).text, t))));
 }
 function drawWriting() {
   const keep = new Set(), stick = nearEnd();
   for (const a of S.asks.values()) {
-    const x = S.agents.get(a.agent); if (!x?.line || a.state !== 'working' || S.found) continue;
+    const x = S.agents.get(a.agent); if (!x?.line || a.state !== 'working' || a.taker !== 'live' || S.found) continue;
     const m = S.msgs.get(a.seq), k = `w${a.seq}-${a.agent}`, text = S.writing.get(k) || ''; if (!m || !shown(m)) continue;
     keep.add(k); let n = $(k);
     if (!n) $('log').append(n = h('article.msg.writing', {id: k, 'data-day': dayKey(Date.now())}, loop(a.agent, 'busy'), h('div', {}, h('div.who', {}, h('strong', {}, label(a.agent)),
-      h('span', {}, 'answering '), h('time.at', {'data-since': a.created}, span(Date.now() - a.created))), h('div.text'))));
-    if (n.dataset.n !== String(text.length)) { n.dataset.n = text.length; n.lastElementChild.lastElementChild.replaceWith(text ? rich(text) : h('p.none', {}, 'Thinking')); }
-    else if (!text && !n.querySelector('.none')) n.lastElementChild.lastElementChild.replaceWith(h('p.none', {}, 'Thinking'));
+      h('span', {}, 'answering '), h('time.at', {'data-since': a.claimed}, span(Date.now() - a.claimed))), h('div.text'))));
+    const shows = text ? String(text.length) : x.line.slow || (Date.now() - a.claimed > 16000 ? 'no sign yet' : 'thinking');
+    if (n.dataset.n !== shows) { n.dataset.n = shows; n.lastElementChild.lastElementChild.replaceWith(text ? rich(text) : shows === 'thinking' ? h('p.none', {}, 'Thinking') : slowly(a, x, shows)); }
   }
   for (const n of document.querySelectorAll('.writing')) if (!keep.has(n.id)) { S.writing.delete(n.id); n.remove(); }
   if (stick && keep.size && S.view === 'talk') $('feed').scrollTop = $('feed').scrollHeight;
@@ -130,15 +143,15 @@ function track(a) {
     waiting: [h('b', {}, `${n}: waiting `), tick(a.created)],
     seen: [h('b', {}, `${n}: handed over `), tick(a.seen || a.created)],
     working: [h('b', {}, `${n}: working `), tick(a.claimed || a.created)],
-    done: [h('b', {}, `${n} answered `), `in ${span(a.closed - a.created)}`],
+    done: [h('b', {}, `${n} answered `), `in ${span(a.closed - (a.claimed || a.created))}`, a.claimed - a.created > 2000 ? `, after waiting ${span(a.claimed - a.created)}` : ''],
     stuck: [h('b', {}, `${n} is stuck. `), a.note || ''], dropped: [`${n}: dropped`]}[a.state];
-  return h(`span.${a.state}`, {title: a.state === 'waiting' ? a.note : null}, say, a.state === 'waiting' && a.agent !== S.me ? h('span.why', {}, holdup(a)) : null);
+  return h(`span.${a.state}`, {title: a.state === 'waiting' ? a.note : null}, say, ['waiting', 'working', 'stuck'].includes(a.state) && a.agent !== S.me ? h('span.why', {}, holdup(a)) : null);
 }
 function msgNode(m) {
   const re = m.reply_to && S.msgs.get(m.reply_to), text = rich(m.body), asks = asksOf(m.seq);
   const n = h('article.msg', {id: `m${m.seq}`, 'data-day': dayKey(m.at)}, loop(m.sender), h('div', {},
     h('div.who', {}, h('strong', {}, fromName(m)), m.targets.length ? h('span', {}, `to ${toNames(m)}`) : null,
-      m.project ? h('span', {}, m.project) : null, m.door === 'carried' ? h('span', {}, 'pasted in by hand') : null, m.took ? speed(m.took) : null,
+      m.project ? h('span', {}, m.project) : null, m.door === 'carried' ? h('span', {}, 'pasted in by hand') : null, m.took ? speed(fair(m.took)) : null,
       m.door === 'import' ? h('span', {}, 'from the old log') : null,
       h('time.at', {datetime: new Date(m.at).toISOString(), title: `Message ${m.seq}, ${new Date(m.at).toLocaleString()}`}, clock(m.at))),
     m.reply_to ? h('button.re', {type: 'button', onclick: () => jump(m.reply_to)}, re ? `Re: ${short(re.body)}` : `Re: message ${m.reply_to}`) : null,
@@ -339,15 +352,19 @@ async function drawAgents() {
   const cards = [...S.agents.values()].map(a => {
     const took = all.filter(x => x.agent === a.name && x.state === 'done').map(x => x.closed - x.created).sort((x, y) => x - y);
     const waiting = all.filter(x => x.agent === a.name && OPEN.includes(x.state));
-    const quick = [...S.msgs.values()].filter(m => m.sender === a.name && m.took).slice(-20).map(m => m.took);
+    const quick = [...S.msgs.values()].filter(m => m.sender === a.name && m.took).slice(-20).map(m => fair(m.took));
     const paste = h('textarea', {rows: 4, 'aria-label': `Answer from ${a.label}`, placeholder: `Paste ${a.label}’s answer`});
     const say = h('p.bad', {role: 'alert'});
     const carry = h('div.carry', {hidden: true}, paste, h('div.row', {}, h('button.go', {type: 'button', onclick: async () => {
       try { await api('POST', '/api/messages', {as: a.name, to: [], body: paste.value, reply_to: waiting[0].seq, kind: 'result'}); drawAgents(); } catch (e) { say.textContent = e.message; }
     }}, waiting[0] ? `Post as the answer to “${short(waiting[0].body, 40)}”` : 'Post')), say);
     return h('div.crewcard', {}, loop(a.name, mood(a)), h('div', {}, h('h3', {}, a.label), h('p', {}, condition(a)),
-      quick.length ? h('p', {}, 'First words usually in ', h('b', {}, secs(middle(quick.map(t => t.first)))), ', done in ', h('b', {}, secs(middle(quick.map(t => t.total)))), `. Lairiat’s own part: ${secs(middle(quick.map(t => t.hub)))}.`) : null,
+      quick.length ? h('p', {}, 'First words usually in ', h('b', {}, secs(middle(quick.map(t => t.first)))), ', done in ', h('b', {}, secs(middle(quick.map(t => t.total)))), ', from when it got your message.') : null,
       a.line?.why && ['failed', 'signin'].includes(a.line.state) ? h('p.bad', {}, a.line.why) : null,
+      a.line?.bare ? h('p.bad', {}, `${a.label} answers, but without Lairiat’s own tools, because it went silent while loading them. So it can’t ask the others or read the shared memory for now. “Test ${a.label}” checks them again.`) : null,
+      a.line?.path ? h('p', {}, 'Uses ', h('code', {}, a.line.path), a.line.version ? `, ${a.line.version}` : '') : null,
+      a.line?.test ? h('div.test', {}, a.line.test.lines.map(t => h('p', {}, t)), a.line.test.running ? h('p.none', {}, 'Testing') : null) : null,
+      a.line?.on ? h('div.row', {}, h('button', {type: 'button', disabled: !!a.line.test?.running, title: 'Sends one short message on your plan, and a few more only if that fails', onclick: async e => { e.target.disabled = true; try { await api('POST', '/api/test', {agent: a.name}); } catch (x) { say.textContent = x.message; } }}, `Test ${a.label}`), h('button', {type: 'button', onclick: async e => { const b = e.target; try { copy((await api('GET', `/api/details?agent=${a.name}`)).text, b); } catch (x) { say.textContent = x.message; } }}, 'Copy details')) : null,
       a.line ? null : h('p', {}, took.length ? ['Usually answers in ', h('b', {}, span(took[Math.floor(took.length / 2)])), `, from ${took.length} request${took.length > 1 ? 's' : ''}`] : 'No answers yet'),
       a.line ? null : h('p', {class: a.program && !a.found ? 'bad' : null}, a.program ? (a.found ? `Lairiat can start “${a.program}” on this computer.` : S.setup?.agents[a.name] ? '' : `“${a.program}” isn’t installed on this account, so Lairiat can’t wake it.`) : 'No program set, so it can’t be woken.'),
       a.last_run ? h('p', {class: a.last_run.ok ? null : 'bad'}, a.last_run.ok ? `Last wake-up ${clock(a.last_run.at)}, ${a.last_run.seconds}s` : `Last wake-up failed: ${a.last_run.note}`) : null),
@@ -467,7 +484,7 @@ const HEAR = {
   ask: a => { const k = `${a.seq}:${a.agent}`, old = S.asks.get(k); S.asks.set(k, {...old, ...a}); redrawMsg(a.seq); drawWriting(); settle();
     if (a.agent === S.me && a.state === 'waiting' && !old) nudge(a); },
   agent: a => { const x = S.agents.get(a.name); if (!x) return; const now = () => condition(x) + x.found + JSON.stringify([(x.seats || []).map(s => [s.name, s.live]), x.line]), was = now(); Object.assign(x, a); if (now() === was && !a.last_run) return; settle();
-    for (const q of S.asks.values()) if (q.agent === a.name && q.state === 'waiting') redrawMsg(q.seq); },
+    for (const q of S.asks.values()) if (q.agent === a.name && q.state === 'waiting') redrawMsg(q.seq); drawWriting(); },
   typing: t => { S.writing.set(`w${t.seq}-${t.agent}`, t.text); drawWriting(); },
   setup: async () => { await loadSetup(); drawSetup(); settle(); },
   memory: async () => { try { S.pages = (await api('GET', '/api/memory')).pages; } catch {} if (S.view === 'memory' && !S.edit) drawMemory(); },
@@ -485,7 +502,7 @@ async function start() {
   try { d = await api('GET', '/api/bootstrap'); } catch (e) { link(e.message, true); return void setTimeout(start, 2000); }
   S.agents = new Map(d.agents.map(a => [a.name, a])); S.msgs = new Map(d.messages.map(m => [m.seq, m]));
   S.asks = new Map(d.requests.map(a => [`${a.seq}:${a.agent}`, a])); S.pages = d.memory; S.me = d.me; S.label = d.operator_label; S.paused = $('pause').checked = d.paused; S.bridge = d.bridge;
-  S.writing = new Map((d.writing || []).map(t => [`w${t.seq}-${t.agent}`, t.text]));
+  S.began = d.began; S.wanted = new Set(d.wanted); S.writing = new Map((d.writing || []).map(t => [`w${t.seq}-${t.agent}`, t.text]));
   S.projects = [...new Set([...d.projects, ...d.messages.map(m => m.project)].filter(Boolean))];
   if (!S.ready) {
     try { S.to = new Set(JSON.parse(localStorage.getItem('lairiat-to') || '[]').filter(k => { const [n, seat] = k.split('/'); return S.agents.has(n) && (!seat || seatsOf(n).some(s => s.name === seat)); })); $('text').value = localStorage.getItem('lairiat-draft') || ''; } catch {}
@@ -525,7 +542,7 @@ document.addEventListener('keydown', e => {
   if (e.target.matches('input,textarea,select') || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === '/') { e.preventDefault(); show('talk'); $('find').focus(); } else if (e.key === 'n') { e.preventDefault(); show('talk'); $('text').focus(); }
 });
-setInterval(() => { if (!document.hidden) { for (const t of document.querySelectorAll('time[data-since]')) t.textContent = span(Date.now() - +t.dataset.since); } }, 1000);
+setInterval(() => { if (!document.hidden) { for (const t of document.querySelectorAll('time[data-since]')) t.textContent = span(Date.now() - +t.dataset.since); if (document.querySelector('.writing')) drawWriting(); } }, 1000);
 setInterval(() => S.ready && drawCrew(), 15000);
 start();
 }

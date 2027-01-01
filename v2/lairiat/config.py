@@ -61,7 +61,10 @@ def which(program):
                 more.append(os.path.expandvars(winreg.QueryValueEx(k, "Path")[0]))
         except OSError:
             pass
-    return shutil.which(program) or shutil.which(program, path=os.pathsep.join(more))
+    hit = shutil.which(program)
+    if hit and "windowsapps" in hit.lower():
+        hit = None                                  # the desktop app of the same name, which isn't the command-line program
+    return hit or shutil.which(program, path=os.pathsep.join(more))
 
 
 def session_name(text):

@@ -387,10 +387,7 @@ def live(mode, **kw):
     return {"live": {"enabled": True, "command": [sys.executable, FAKE_LIVE, mode], **kw}}
 
 
-class Live(Base):
-    """One open program per agent, fed as messages come."""
-    overrides = {"agents": {"claude": live("claude"), "gemini": live("agy"), "grok": live("grok")}}
-
+class LiveBase(Base):
     def line(self, name):
         return self.hub.live.lines[name].status()
 
@@ -409,6 +406,11 @@ class Live(Base):
     def wrote(self, name):
         f = self.cfg.data / name
         return [json.loads(x) if x[:1] in "{\"" else x for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
+
+
+class Live(LiveBase):
+    """One open program per agent, fed as messages come."""
+    overrides = {"agents": {"claude": live("claude"), "gemini": live("agy"), "grok": live("grok")}}
 
     def test_each_agent_answers_at_once_from_one_open_program(self):
         with unittest.mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "x", "XAI_API_KEY": "x", "GEMINI_API_KEY": "x"}):
@@ -539,6 +541,97 @@ class Live(Base):
             Shim(Client("grok", self.cfg, who={"X-Lairiat-Live": 1}), live=True).tool("hub_ask", {"to": "claude", "text": "and you?"})
 
 
+class LiveSilence(LiveBase):
+    overrides = {"agents": {"claude": live("claude", quiet_seconds=1, slow_seconds=0.5)}}
+
+    def test_a_program_that_shows_no_sign_is_restarted_once_then_said(self):
+        self.ready("claude")
+        m = self.ask("claude", "MUTE", "stuck")
+        self.assertEqual(len(self.wrote("starts-claude")), 2)
+        note = self.st._ask(m["seq"], "claude")["note"]
+        self.assertIn("showed no sign", note)
+        self.assertNotIn("someone", note, "nobody's folder or address goes on show")
+        text = self.screen("GET", "/api/details?agent=claude")[1]["text"]
+        self.assertIn("waiting on ~", text)
+        self.assertIn("[address]", text)
+        self.assertNotIn("MUTE", text, "no message text in the details")
+
+    def test_try_again_while_it_is_quiet_starts_afresh(self):
+        self.ready("claude")
+        m = self.st.post("you", ["claude"], "MUTE", kind="ask")
+        until(lambda: self.line("claude")["slow"] == "no sign yet", 5)
+        self.assertEqual(self.screen("POST", f"/api/requests/{m['seq']}/any", {"agent": "claude"})[0], 200)
+        until(lambda: self.st._ask(m["seq"], "claude")["state"] == "stuck")
+        self.assertEqual(len(self.wrote("starts-claude")), 3, "the first, the one they asked for, and its one restart")
+
+    def test_the_test_button_names_the_part_that_stops_it(self):
+        self.ready("claude")
+        self.screen("POST", "/api/test", {"agent": "claude"})
+        t = until(lambda: (self.line("claude")["test"] or {}).get("lines") and not self.line("claude")["test"]["running"] and self.line("claude")["test"])
+        self.assertIn("9.9.9", t["lines"][0])
+        self.assertIn("It answered", t["lines"][-1])
+        (self.cfg.data / "no-door").write_text("")
+        self.screen("POST", "/api/test", {"agent": "claude"})
+        until(lambda: not self.line("claude")["test"]["running"] and len(self.line("claude")["test"]["lines"]) > 3, 20)
+        self.assertEqual(self.line("claude")["test"]["lines"][-1], "The part that stops it is: Lairiat's own tools.")
+
+    def test_tools_that_never_load_dont_cost_the_answer(self):
+        (self.cfg.data / "no-door").write_text("")
+        self.ready("claude")
+        self.ask("claude", "hello")
+        self.assertTrue(self.line("claude")["bare"])
+        (self.cfg.data / "no-door").unlink()
+        self.screen("POST", "/api/test", {"agent": "claude"})
+        until(lambda: not self.line("claude")["bare"])
+
+    def test_slow_but_alive_says_what_it_is_doing(self):
+        self.ready("claude")
+        m = self.st.post("you", ["claude"], "QUEUE", kind="ask")
+        until(lambda: self.line("claude")["slow"] == "system api_retry overloaded 529", 5)
+        until(lambda: self.st._ask(m["seq"], "claude")["state"] == "done")
+        self.assertEqual(self.line("claude")["slow"], "")
+
+    def test_a_plan_without_the_light_model(self):
+        self.ready("claude")
+        self.ask("claude", "NO-LIGHT")
+        self.assertNotIn("haiku", self.wrote("starts-claude")[1]["args"])
+
+
+class LiveOld(Base):
+    """Messages and holds from before the hub started."""
+    def test_old_ones_wait_for_a_press_and_time_counts_from_the_handover(self):
+        m = self.st.post("you", ["claude"], "from yesterday", kind="ask")
+        n = self.st.post("you", ["claude"], "never mind this one", kind="ask")
+        self.claude.wait(0)
+        self.assertEqual({a["state"] for a in self.st.asks("claude")}, {"working"}, "an open session took both")
+        self.hub.stop()
+        time.sleep(0.6)
+        self.cfg.agents["claude"]["live"].update(live("claude")["live"])
+        hub = Hub(self.cfg)
+        self.addCleanup(hub.stop)
+        self.port = hub.start(0)
+        line = hub.live.lines["claude"]
+        until(lambda: line.state == "ready")
+        time.sleep(0.5)
+        self.assertEqual({a["state"] for a in hub.store.asks("claude")}, {"waiting"}, "nobody has them now, and nobody answers them unasked")
+        self.assertEqual(self.screen("POST", f"/api/requests/{m['seq']}/any", {"agent": "claude"})[0], 200)
+        until(lambda: hub.store._ask(m["seq"], "claude")["state"] == "done")
+        took = hub.store.messages()[-1]["took"]
+        self.assertGreater(took["wait"], 600)
+        self.assertLess(took["total"], 500)
+        self.assertEqual(hub.store._ask(n["seq"], "claude")["state"], "waiting")
+
+    def test_an_open_session_does_not_take_what_the_line_should_answer(self):
+        self.cfg.agents["claude"]["live"].update(enabled=True, command=["no-such-program"])
+        until(lambda: self.hub.live.lines["claude"].state == "missing")
+        m = self.st.post("you", ["claude"], "hi", kind="ask")
+        c = Client("claude", self.cfg, who={"X-Lairiat-Session": "s1", "X-Lairiat-Name": "website"})
+        self.assertEqual(c.wait(0)["requests"], [])
+        self.screen("POST", f"/api/requests/{m['seq']}/any", {"agent": "claude", "seat": "website"})
+        self.assertEqual(len(c.wait(0)["requests"]), 1)
+        self.assertEqual(self.st._ask(m["seq"], "claude")["taker"], "website")
+
+
 class LiveTrouble(Base):
     def begin(self, flag, **agents):
         (self.cfg.data / flag).write_text("")
@@ -632,6 +725,12 @@ class CommandLine(Base):
         self.assertEqual(d["decision"], "block")
         self.assertIn("one more thing", d["reason"])
         self.assertEqual(self.run_it("hook", "stop", stdin="{}").stdout, "")
+
+    def test_grok_running_claudes_hook_takes_nothing(self):
+        m = self.st.post("you", ["claude"], "for Claude", kind="ask")
+        r = subprocess.run([sys.executable, str(ROOT), "hook", "stop"], input=b"{}", capture_output=True, timeout=20,
+                           env={**os.environ, "LAIRIAT_DATA": self.tmp.name, "LAIRIAT_PORT": str(self.port), "GROK_HOOK_EVENT": "stop"})
+        self.assertEqual((r.stdout, self.st._ask(m["seq"], "claude")["state"]), (b"", "waiting"))
 
     def test_hook_is_silent_when_the_hub_is_down(self):
         self.hub.stop()

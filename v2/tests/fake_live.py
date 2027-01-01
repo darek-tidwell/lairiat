@@ -21,6 +21,12 @@ if args[:2] == ["auth", "status"]:
 if args == ["models"]:
     print("gemini-4-neon-low\ngemini-helium-low\ngemini-helium-high")
     sys.exit()
+if args == ["--version"]:
+    print("9.9.9 (stand-in)")
+    sys.exit()
+if os.path.exists(os.path.join(data, "no-door")) and "--mcp-config" in args:
+    print("loading the door", file=sys.stderr, flush=True)
+    time.sleep(20)
 note("starts-" + mode, json.dumps({"args": args, "keys": [k for k in os.environ if k.endswith("_API_KEY")]}))
 if os.path.exists(os.path.join(data, "no-fast")) and ("haiku" in args or "low" in args):
     sys.exit("error: unknown option")
@@ -39,6 +45,9 @@ def words(prompt):
         sys.exit("segfault")
     if "CRASH-ALWAYS" in last:
         sys.exit("segfault again")
+    if "MUTE" in last:
+        print("waiting on C:\\Users\\someone\\x for someone@example.com", file=sys.stderr, flush=True)
+        time.sleep(20)
     if "SLOW" in last:
         time.sleep(20)
     return f"{mode} says: ", "pong é"
@@ -46,6 +55,12 @@ def words(prompt):
 
 if mode == "claude":
     for line in sys.stdin:
+        if "NO-LIGHT" in line and "haiku" in args:
+            say({"type": "result", "subtype": "success", "is_error": True, "result": "There's an issue with the selected model (haiku)."})
+            continue
+        if "QUEUE" in line:
+            say({"type": "system", "subtype": "api_retry", "error": "overloaded", "error_status": 529})
+            time.sleep(2)
         a, b = words(json.loads(line)["message"]["content"])
         if "LIMIT" in line:
             say({"type": "result", "subtype": "success", "is_error": True, "result": "You’ve hit your session limit"})
