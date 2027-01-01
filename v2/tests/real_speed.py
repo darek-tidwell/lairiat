@@ -69,7 +69,7 @@ def run(think, write, times):
     time.sleep(1)
     print(f"{'new' if new else 'old'} {agent}, model takes {think:g} s to its first word and {write:g} s to write: {opened}"
           f"first words on screen {statistics.median(first):.2f} s, whole answer {statistics.median(total):.2f} s "
-          f"(slowest {max(total):.2f}), largest message to the model {max(model.sizes) / 1000:.0f} KB")
+          f"(slowest {max(total):.2f}), largest message to the model {max(model.sizes) / 1000:.0f} KB, tools: {' '.join(model.tools)}")
     model.shutdown()
 
 

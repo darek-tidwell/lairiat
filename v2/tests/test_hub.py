@@ -493,6 +493,14 @@ class Live(Base):
         self.screen("POST", "/api/settings", {"paused": False})
         until(lambda: self.st._ask(m["seq"], "claude")["state"] == "done")
 
+    def test_stopping_the_hub_leaves_no_program_behind(self):
+        self.ready()
+        self.st.post("you", ["claude"], "SLOW", kind="ask")
+        until(lambda: self.line("claude")["state"] == "answering")
+        open_ = [line.prog.p for line in self.hub.live.lines.values()]
+        self.hub.stop()
+        self.assertTrue(all(p.poll() is not None for p in open_))
+
     def test_open_sessions_get_what_names_them_and_the_line_gets_the_rest(self):
         self.ready("claude")
         got = []

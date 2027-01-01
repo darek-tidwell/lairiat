@@ -168,14 +168,19 @@ class Program:
     def alive(self):
         return bool(self.p) and self.p.poll() is None
 
-    def close(self):
+    def close(self, at_once=False):
+        """Say goodbye and let it finish by itself. `at_once` is for one that is mid-answer, or when the hub itself is stopping."""
         p, self.p = self.p, None
         if not p:
             return
+        if at_once:
+            kill(p)
         try:
             p.stdin.close()                               # each of them takes this as goodbye
         except OSError:
             pass
+        if at_once:
+            return self._bury(p)
         threading.Thread(target=self._bury, args=(p,), daemon=True).start()
 
     @staticmethod
@@ -393,16 +398,16 @@ class Line:
         with self.hub.store.cond:
             self.hub.store.cond.notify_all()
 
-    def drop(self):
+    def drop(self, at_once=False):
         if self.prog:
-            self.prog.close()
+            self.prog.close(at_once)
         self.prog, self.seen = None, {}
 
     def waiting(self):
         return [a for a in self.hub.store.asks(self.agent, seat="") if a["state"] == "waiting"]
 
     def run(self, stop):
-        st = self.hub.store
+        st, self.stopping = self.hub.store, stop
         while not stop.is_set() and not st.closed:
             rest = 2
             try:
@@ -417,7 +422,7 @@ class Line:
                 with st.cond:
                     if not st.closed and not stop.is_set():
                         st.cond.wait(rest)
-        self.drop()
+        self.drop(True)
 
     def step(self):
         """One look round. Returns how long to rest before the next, if nothing happens in between."""
@@ -518,7 +523,7 @@ class Line:
 
         def going():
             now = st._ask(seq, self.agent)
-            return not st.closed and bool(now) and now["state"] == "working" and not st.setting("paused") and bool(self.cfg.get("enabled"))
+            return not st.closed and not self.stopping.is_set() and bool(now) and now["state"] == "working" and not st.setting("paused") and bool(self.cfg.get("enabled"))
 
         ok = False
         try:
@@ -551,7 +556,7 @@ class Line:
         finally:
             self.ask = None
             if not ok or prog.turns >= int(self.cfg.get("turns", TURNS)):
-                self.drop()
+                self.drop(not ok)
             elif not st.closed:
                 self.say("ready")
 
@@ -583,9 +588,9 @@ class Lines:
         with self.hub.store.cond:
             self.hub.store.cond.notify_all()
         for t in getattr(self, "threads", []):
-            t.join(2)
+            t.join(5)
         for line in self.lines.values():
-            line.drop()
+            line.drop(True)
 
     def set(self, agent, **changes):
         if agent not in self.lines:

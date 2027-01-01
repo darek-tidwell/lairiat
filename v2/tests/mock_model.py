@@ -33,6 +33,8 @@ def start(think=0.0, write=0.0):
             except ValueError:
                 d = {}
             s.sizes.append(len(raw))
+            if len(d.get("tools") or []) > len(s.tools):
+                s.tools = [t.get("name") or (t.get("function") or {}).get("name") or "?" for t in d["tools"]]
             claude = self.path.split("?")[0].endswith("/messages")
             if not claude and not self.path.endswith("/chat/completions"):
                 return self.whole({"input_tokens": 1})
@@ -73,7 +75,7 @@ def start(think=0.0, write=0.0):
                 out(b"[DONE]")
 
     class S(http.server.ThreadingHTTPServer):
-        sizes = []
+        sizes, tools = [], []
 
         def handle_error(self, *a):
             pass
