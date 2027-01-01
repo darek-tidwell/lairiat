@@ -25,7 +25,7 @@ from pathlib import Path
 
 from . import __version__
 from .config import OPERATOR, atomic_write, which
-from .store import Refused
+from .store import Ears, Refused
 
 V2 = Path(__file__).resolve().parent.parent
 API_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "XAI_API_KEY", "GROK_CODE_XAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "CLAUDECODE")
@@ -442,7 +442,7 @@ class Line:
 
     def __init__(self, hub, agent):
         self.hub, self.agent = hub, agent
-        self.prog, self.ask, self.seen = None, None, {}
+        self.prog, self.ask, self.ears = None, None, Ears()
         self.state, self.why, self.since, self.model = "off", "", time.time(), ""
         self.stopping = threading.Event()
         self.again, self.mode_open, self.from_agents, self.plain = 0, None, collections.deque(), False
@@ -560,7 +560,7 @@ class Line:
         if self.prog:
             self.past = {"signs": list(self.prog.signs), "errors": list(self.prog.errors)}
             self.prog.close(at_once)
-        self.prog, self.seen = None, {}
+        self.prog, self.ears = None, Ears()
 
     def waiting(self):
         """What to answer now. A message from before the hub started waits for the person to say it's still wanted."""
@@ -659,10 +659,9 @@ class Line:
         return True
 
     def prompt(self, a):
-        """All of a thread the first time, then only what this program hasn't been given yet."""
+        """What was said before it the first time, then only what this program hasn't been given yet: the others' replies among it."""
         st, first = self.hub.store, not self.prog.turns
-        text = st.brief(self.agent, [a], after=self.seen.get(a["thread"], 0), intro=first, pages=first)
-        self.seen[a["thread"]] = a["seq"]
+        text = st.brief(self.agent, [a], ears=self.ears, intro=first, pages=first)
         return (HOW + "\n\n" if first else "") + text
 
     def answer(self, a):

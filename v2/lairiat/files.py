@@ -149,7 +149,7 @@ class FileDoor:
                     f"Write it under a .tmp name and rename it.\n\n")
             self._write(self.out / a / "INBOX.md", head + (st.brief(a, asks) if asks else "Nothing is waiting for you.\n"), ignore=1)
         for m in st.messages(limit=RING, after=max(getattr(self, "_ringed", 0), top - RING)):
-            if not atomic_write(self.out / "ring" / f"{m['seq'] % RING:03d}.json", json.dumps(m, ensure_ascii=False, indent=1) + "\n"):
+            if not atomic_write(self.out / "ring" / f"{m['seq'] % RING:03d}.json", json.dumps(m if st.for_all(m) else {"seq": m["seq"], "at": m["at"], "private": "Sent to some agents only, so it isn't shown here."}, ensure_ascii=False, indent=1) + "\n"):
                 self._again = True                    # a reader has it open: write it on the next pass, not never
                 break
             self._ringed = m["seq"]

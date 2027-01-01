@@ -130,7 +130,7 @@ class Notes:
         """One note as an agent gets it: who says so, where they have it from, and how far to trust it."""
         state = "confirmed by the person" if p["confirmed"] else "NOT confirmed by the person, so check it before you rely on it"
         old = f"\nIt was to be checked again by {p['check_by']}, so it may be out of date." if p["old"] else ""
-        body = re.sub(r"<(/?\s*note)\b", r"<\\\1", p["body"], flags=re.I)
+        body = re.sub(r"<(\s*/?\s*note)\b", r"<\\\1", p["body"], flags=re.I)
         return (f"{p['path']}, version {p['version']}, written by {p['by']}, {state}.\nSource: {p['source'] or 'none given'}{old}\n{PROMISE}\n"
                 f"<note>\n{body}\n</note>")
 

@@ -191,12 +191,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raise Refused("Only the person at the screen can do that.", 403)
 
     def bootstrap(self, who, q, body):
-        self._send(200, self.server.hub.snapshot(who))
+        self._send(200, self.server.hub.snapshot(who, self._seat(who)))
 
     def events(self, who, q, body):
         """Server-sent events. A reader that drops and returns picks up from its last event; one that was gone
         too long is told to reload instead of silently missing some."""
-        st = self.server.hub.store
+        st, seat = self.server.hub.store, self._seat(who)
         epoch, _, tick = (self.headers.get("Last-Event-ID") or q.get("since") or "").partition(".")
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -221,7 +221,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 out = f"id: {st.epoch}.{last}\nevent: reload\ndata: {{}}\n\n"
             elif fresh:
                 last = fresh[-1][0]
-                out = "".join(f"id: {st.epoch}.{t}\nevent: {k}\ndata: {json.dumps(d, ensure_ascii=False)}\n\n" for t, k, d in fresh)
+                out = "".join(f"id: {st.epoch}.{t}\nevent: {k}\ndata: {json.dumps(d, ensure_ascii=False)}\n\n" for t, k, d in fresh
+                              if k not in ("message", "ask", "typing") or st.may_read(who, seat, d["seq"])) or ": still here\n\n"
             else:
                 out = ": still here\n\n"
             self.wfile.write(out.encode("utf-8"))
@@ -231,7 +232,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return int(q[k]) if q.get(k) else None
         self._send(200, {"messages": self.server.hub.store.messages(
             before=num("before"), after=num("after"), limit=num("limit") or 100, q=q.get("q", ""),
-            project=q.get("project", ""), thread=num("thread"))})
+            project=q.get("project", ""), thread=num("thread"), viewer=(who, self._seat(who)))})
 
     def post_message(self, who, q, body):
         door = "screen" if who == OPERATOR else (str(body.get("door") or "http")[:20])
@@ -267,7 +268,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def answers(self, who, q, body, seq):
         msgs, left = self.server.hub.store.answers(int(seq), float(q.get("timeout") or 60))
-        self._send(200, {"messages": msgs, "waiting_for": left})
+        st, seat = self.server.hub.store, self._seat(who)
+        self._send(200, {"messages": [m for m in msgs if st.may_read(who, seat, m["seq"])], "waiting_for": left})
 
     def retry(self, who, q, body):
         self._operator_only(who)
@@ -298,7 +300,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._send(200, out)
 
     def list_asks(self, who, q, body):
-        self._send(200, {"requests": self.server.hub.store.asks(q.get("agent") or None, open_only=q.get("all") != "1")})
+        st, seat = self.server.hub.store, self._seat(who)
+        self._send(200, {"requests": [a for a in st.asks(q.get("agent") or None, open_only=q.get("all") != "1") if st.may_read(who, seat, a["seq"])]})
 
     def move_ask(self, who, q, body, seq, state):
         agent = str(body.get("agent") or who)
@@ -424,7 +427,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not words:
             raise Refused("Say what to look for.")
         n = max(1, min(int(q.get("limit") or 20), 100))
-        self._send(200, {"messages": hub.store.messages(q=words, limit=n), "notes": hub.store.notes.find(words), "files": hub.folder.find(words)})
+        self._send(200, {"messages": hub.store.messages(q=words, limit=n, viewer=(who, self._seat(who))), "notes": hub.store.notes.find(words), "files": hub.folder.find(words)})
 
     def file_list(self, who, q, body):
         self._send(200, {"files": self.server.hub.folder.list(), "where": str(self.server.hub.folder.root)})
@@ -534,13 +537,13 @@ class Hub:
     def health(self):
         return {"ok": True, "app": "lairiat", "version": __version__, "up_seconds": int(time.time() - self.started), "pid": os.getpid()}
 
-    def snapshot(self, who):
+    def snapshot(self, who, seat=""):
         st = self.store
         with st.cond:
-            now = {"epoch": st.epoch, "tick": st.ticks, "messages": st.messages(limit=200), "requests": st.asks(),
+            now = {"epoch": st.epoch, "tick": st.ticks, "messages": st.messages(limit=200, viewer=(who, seat)), "requests": [a for a in st.asks() if st.may_read(who, seat, a["seq"])],
                    "memory": st.notes.list(who), "waiting": st.notes.waiting() if who == OPERATOR else [], "paused": bool(st.setting("paused")), "began": self.live.began,
                    "wanted": sorted(self.live.wanted),
-                   "writing": [{"seq": s, "agent": a, "text": t} for (s, a), t in st.writing.items()]}
+                   "writing": [{"seq": s, "agent": a, "text": t} for (s, a), t in st.writing.items() if st.may_read(who, seat, s)]}
             agents = []
             for n, a in self.cfg.agents.items():
                 p = st.presence[n]

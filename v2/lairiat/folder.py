@@ -124,7 +124,7 @@ class Folder:
             return f"{d['path']} ({d['bytes']} bytes). {d['why']}"
         who = "the person's folder" if d["by"] == OPERATOR else f"{d['by']}, an agent"
         warn = f"\nBe careful with it: {d['order']}." if d["order"] else ""
-        body = re.sub(r"<(/?\s*file)\b", r"<\\\1", d["text"], flags=re.I)
+        body = re.sub(r"<(\s*/?\s*file)\b", r"<\\\1", d["text"], flags=re.I)
         more = f"\nThere is more. Call hub_files with offset {d['next']}." if d["next"] else ""
         return f"{d['path']}, from {who}. {PROMISE}{warn}\n<file>\n{body}\n</file>{more}"
 
