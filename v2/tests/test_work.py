@@ -386,6 +386,26 @@ class Conduct(WorkBase):
             at = self.cfg.data / "code" / who / "review"
             self.assertEqual((there(at), (at / "b.txt").exists()), (set(), True))
 
+    def test_taking_settings_out_stays_inside_the_copy(self):
+        home, code = self.src.parent / "me", self.cfg.data / "code"
+        (home / ".claude").mkdir(parents=True)
+        (home / ".claude" / "mine.json").write_text("{}")
+        at = code / "x" / "copy"
+        (at / "sub" / ".cursor").mkdir(parents=True)
+        try:
+            os.symlink(home, at / "link", target_is_directory=True)
+            os.symlink(home / ".claude", at / ".claude", target_is_directory=True)
+        except OSError:
+            pass                                          # Windows without the right to make links
+        work.bare(at, code)
+        self.assertFalse((at / "sub" / ".cursor").exists())
+        self.assertFalse(os.path.lexists(at / ".claude"))
+        self.assertTrue((home / ".claude" / "mine.json").exists())
+        for outside in (home, code):
+            with self.assertRaises(work.Refused):
+                work.bare(outside, code)
+        self.assertTrue((home / ".claude" / "mine.json").exists())
+
     def test_what_stops_a_branch(self):
         at = self.src
         def branch(name, files, message="Add a thing", gone=()):
