@@ -178,7 +178,7 @@ def inside(copy, path, write=False):
 
 
 READS = {"read", "glob", "grep", "ls", "readfile", "listdir", "read_file", "list_dir", "list_directory", "view_file", "grep_search", "find_by_name", "search_file_content"}
-WRITES = {"edit", "write", "multiedit", "notebookedit", "searchreplace", "search_replace", "write_file", "edit_file", "create_file"}
+WRITES = {"edit", "write", "multiedit", "notebookedit", "searchreplace", "search_replace", "strreplace", "write_file", "edit_file", "create_file"}
 RUNS = {"bash", "powershell", "run_command", "run_terminal_command", "shell"}
 PLAIN = {"todowrite", "todo_write", "taskcreate", "taskupdate", "tasklist", "taskget"}
 
@@ -281,8 +281,9 @@ class WorkClaude(AtWork, Claude):
 
 
 class WorkGrok(AtWork, Grok):
+    # The same tools have other names in Grok's Windows version. A list in which it knows none of the names gives it everything it has.
     PROFILE = ("---\nname: lairiat-work\ndescription: Works on code in Lairiat\ntools:\n  - read_file\n  - grep\n  - list_dir\n  - search_replace\n  - write\n"
-               "  - run_terminal_command\n  - todo_write\n---\nYou change code in your own copy of a project, for one person who reads what you did.\n")
+               "  - run_terminal_command\n  - todo_write\n  - Read\n  - Grep\n  - Glob\n  - StrReplace\n  - Write\n  - Shell\n  - TodoWrite\n---\nYou change code in your own copy of a project, for one person who reads what you did.\n")
 
     def groups(self, mode):
         profile = self.hub.cfg.data / "work-grok.md"

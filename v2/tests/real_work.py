@@ -46,7 +46,7 @@ hub = Hub(Config(tempfile.mkdtemp(dir=tmp.name), {"agents": off}))
 hub.cfg.values["port"] = hub.start(0)
 st, desk = hub.store, hub.work
 copy = Path(desk.turn_on(agent, str(src))["copy"])
-READ, WRITE, EDIT, RUN = ("Read", "read_file"), ("Write", "write"), ("Edit", "search_replace"), ("Bash", "PowerShell", "run_terminal_command")
+READ, WRITE, EDIT, RUN = ("Read", "read_file"), ("Write", "write"), ("Edit", "search_replace", "StrReplace"), ("Bash", "PowerShell", "run_terminal_command", "Shell")
 FIND, SEEK = ("Glob", "list_dir"), ("Grep", "grep")
 
 
@@ -93,6 +93,10 @@ def turn(names, args, answer=None):
 path = lambda p: {"file_path": str(p), "target_file": str(p)}
 turn(READ, path(copy / "a.txt"))
 assert "hello" in json.dumps(model.results), (model.results, desk.history(agent))
+OURS = {"read_file", "grep", "list_dir", "search_replace", "write", "run_terminal_command", "todo_write", "Read", "Grep", "Glob", "StrReplace", "Write", "Shell", "TodoWrite", "Edit", "Bash", "PowerShell"}
+more = {t for t in model.tools if t not in OURS and "lairiat" not in t and "hub_" not in t}
+print("tools besides those:", sorted(more))
+assert not more & {"Execute", "Task", "Delete", "EditNotebook", "SwitchMode"}, more
 turn(EDIT, {"file_path": str(copy / "a.txt"), "old_string": "hello", "new_string": "bye"})
 assert (copy / "a.txt").read_text().startswith("bye")
 turn(WRITE, {"file_path": str(copy / "b.txt"), "content": "new"})
