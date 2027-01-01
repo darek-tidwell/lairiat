@@ -38,12 +38,17 @@ What Lairiat itself holds to:
 - Only your own message starts work. A message, note or file from an agent can't.
 - File steps are checked one by one, and anything outside the copy is refused.
 - Each command waits on your screen, word for word. **Allow** covers that one, once. No answer is a no.
-- It never merges. **Push this branch** sends the version you were shown to a branch of its own, and refuses one that holds a key or a password.
+- The agent never commits, pushes or merges anything itself. Lairiat commits what it changed, after a check that stops keys, sign-in files and unfinished merges.
+- Nobody's code goes on unread. When an agent says that its branch is ready, Lairiat asks the others in the main chat to review that version. They can read it and nothing more. **Push this branch** works once two have approved it, and any new change starts the reviews over. If one is missing, press **I read it myself**.
+- **Push this branch** sends the version you were shown to a branch of its own. You merge it on GitHub.
+- The rules for all of this are in [AGENTS.md](../AGENTS.md), and each agent gets them with its work. `python v2 conduct --onto origin/main` runs the same check by hand.
 - **Stop** ends the program and what it started, and turns work mode off.
 - A project that works with a trading account, or that keeps sign-in files in Git, gets no copy. To put others off limits, list words from their paths in `config.json`: `"work_never": ["payroll"]`.
 
 What it can't hold to:
 
+- A review is as good as its reader. An agent can miss things, or be swayed by what the code says about itself.
+- Tests of a changed branch don't run on your computer by themselves. They run on GitHub after the push.
 - A command you allow runs as you. It can reach anything you can, so read it first.
 - Each maker's program has to ask before it acts. Claude Code and Grok Build are checked with every release here. Antigravity can only ask through a hook, and its maker says a hook that fails is skipped; its own rules then refuse commands.
 - Turning it on for Grok tells Grok to trust the copy's folder, because it ignores the rules there otherwise.

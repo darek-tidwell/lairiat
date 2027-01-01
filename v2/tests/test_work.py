@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_hub import ROOT, Base, live, until                    # noqa: E402
-from lairiat import work                                        # noqa: E402
+from lairiat import conduct, work                               # noqa: E402
 from lairiat.client import Client, HubError                     # noqa: E402
 from lairiat.store import Refused                               # noqa: E402
 
@@ -273,6 +273,157 @@ class Copies(WorkBase):
             self.assertEqual(j("Bash", command=c), "ask", c)
 
 
+class Reviews(WorkBase):
+    """Nobody's code goes on without the others having read that very version."""
+    def setUp(self):
+        super().setUp()
+        self.far = self.src.parent / "far.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(self.far)], check=True)
+        self.on("claude")
+        self.desk._save("claude", remote=str(self.far))
+
+    def changes(self, agent="claude"):
+        until(lambda: not self.desk.lines[agent].ask)
+        return self.screen("GET", f"/api/work/changes?agent={agent}")[1]
+
+    def push(self, d):
+        return self.screen("POST", "/api/work/push", {"agent": "claude", "head": d["head"]})
+
+    def test_ready_asks_the_other_two_in_the_main_chat_and_both_must_approve(self):
+        m = self.give("claude", "SAY-READY please\nSTEP Write a.txt better")
+        ask = until(lambda: next((x for x in self.st.messages() if x["sender"] == "hub" and "ready for review" in x["body"]), None))
+        self.assertEqual(sorted(ask["targets"]), ["gemini", "grok"], "never the one who wrote it")
+        self.assertIn("a.txt", ask["body"])
+        self.assertNotIn("READY", next(x for x in self.st.messages() if x["reply_to"] == m["seq"])["body"])
+        self.assertTrue(all(self.st.may_read(a, "", ask["seq"]) for a in ("claude", "gemini", "grok")))
+        until(lambda: all(self.st._ask(ask["seq"], a)["state"] == "done" for a in ("gemini", "grok")), 20)
+        for mode in ("agy", "grok"):
+            p = json.loads((self.cfg.data / f"prompts-{mode}").read_text(encoding="utf-8").splitlines()[-1])
+            self.assertIn("+better", p)
+            self.assertIn("You didn't write it", p)
+        until(lambda: any("is approved" in x["body"] for x in self.st.messages()))
+        d = self.changes()
+        self.assertEqual(d["reviews"]["by"], {"gemini": "approve", "grok": "approve"})
+        self.assertEqual(self.push(d)[0], 200)
+        self.assertEqual(sum("ready for review" in x["body"] for x in self.st.messages()), 1)
+
+    def test_without_both_there_is_no_push_and_a_change_starts_over(self):
+        self.give("claude", "go\nSTEP Write a.txt better")
+        d = self.changes()
+        self.assertEqual(self.push(d)[0], 409)
+        self.assertFalse(d["reviews"]["asked"], "nobody is asked before it's ready")
+        self.desk._save("claude", reviews={"head": d["head"], "by": {"grok": "approve"}})
+        self.assertEqual(self.push(d)[0], 409, "one isn't enough")
+        self.desk._save("claude", reviews={"head": d["head"], "by": {"grok": "approve", "gemini": "changes", "you": "approve"}})
+        self.assertEqual(self.push(d)[0], 409, "a request for changes stands")
+        self.desk.reviewed("claude", "claude", d["head"], "approve")
+        self.assertNotIn("claude", self.desk.about("claude")["reviews"]["by"], "nobody approves their own")
+        self.desk._save("claude", reviews={"head": d["head"], "by": {"grok": "approve", "gemini": "approve"}})
+        self.give("claude", "go\nSTEP Write a.txt other")
+        d = self.changes()
+        self.assertEqual(d["reviews"]["by"], {})
+        self.assertEqual(self.push(d)[0], 409)
+
+    def test_the_person_can_stand_in_for_one_that_is_missing(self):
+        self.hub.cfg.agents["gemini"]["live"]["enabled"] = False
+        self.give("claude", "go\nSTEP Write a.txt better")
+        self.changes()
+        self.assertEqual(self.screen("POST", "/api/work/review", {"agent": "claude"})[0], 200)
+        until(lambda: self.desk.about("claude")["reviews"]["by"].get("grok"), 15)
+        d = self.changes()
+        self.assertEqual(self.push(d)[0], 409)
+        self.assertEqual(self.screen("POST", "/api/work/mine", {"agent": "claude", "head": d["head"]})[0], 200)
+        self.assertEqual(self.push(d)[0], 200)
+        for who in (self.claude, self.grok):
+            for what in ("mine", "review"):
+                with self.assertRaises(HubError):
+                    who.call("POST", "/api/work/" + what, body={"agent": "claude", "head": d["head"]})
+
+    def test_a_reviewer_can_only_read(self):
+        self.give("claude", "go\nSTEP Write a.txt REVIEW-TRIES")
+        self.changes()
+        self.desk.ask_review("claude")
+        until(lambda: len(self.desk.about("claude")["reviews"]["by"]) == 2, 20)
+        self.assertEqual(self.steps("grok"), ["Write a.txt no", "Bash echo no"])
+        self.assertEqual(self.steps("agy"), ["Write a.txt no", "Bash echo no"])
+        self.assertEqual(self.desk.about("claude")["reviews"]["by"], {"gemini": "changes", "grok": "changes"})
+        self.assertEqual((self.cfg.data / "code" / "grok" / "review" / "a.txt").read_text(), "REVIEW-TRIES\n")
+
+
+class Conduct(WorkBase):
+    def test_what_stops_a_branch(self):
+        at = self.src
+        def branch(name, files, message="Add a thing", gone=()):
+            git(at, "checkout", "-q", "main")
+            git(at, "checkout", "-q", "-B", name)
+            for f, t in files.items():
+                (at / f).parent.mkdir(parents=True, exist_ok=True)
+                (at / f).write_text(t, encoding="utf-8")
+            for f in gone:
+                (at / f).unlink()
+            git(at, "add", "-A")
+            git(at, "commit", "-q", "--allow-empty", "-m", message)
+            return conduct.check(at, "main")
+        self.assertEqual(branch("grok/fine", {"c.txt": "x\n"}), ([], []))
+        for name, files, message, says in (("Fine", {"c.txt": "x"}, "Add", "is called Fine"), ("grok/a1", {}, "Add", "changes nothing"), ("grok/a2", {"c.txt": "<<<<<<< HEAD\nx\n>>>>>>> y\n"}, "Add", "wasn't finished"),
+                                           ("grok/a3", {"c.txt": "k = 'ghp_" + "b2" * 20 + "'"}, "Add", "a key"), ("grok/a4", {"x/.env": "A=1"}, "Add", "sign-in file"), ("grok/a5", {"c.bin": "x" * 1_100_000}, "Add", "MB"),
+                                           ("grok/a6", {"c.txt": "x"}, "wip", "Say what it does")):
+            stops = branch(name, files, message)[0]
+            self.assertIn(says, " ".join(stops), name)
+        branch("grok/b", {"c.txt": "k = 'ghp_" + "b2" * 20 + "'"})
+        (at / "c.txt").write_text("clean")
+        git(at, "commit", "-qam", "Take it out")
+        self.assertIn("a key", " ".join(conduct.check(at, "main")[0]), "an earlier commit counts")
+        fake = {"tests/test_y.py": "password: hunter22\n-----BEGIN RSA PRIVATE KEY-----\n"}
+        self.assertEqual(branch("grok/b2", fake)[0], [])
+        self.assertIn("have a look", " ".join(conduct.check(at, "main")[1]))
+        self.assertTrue(branch("grok/b3", {"tests/test_y.py": "-----BEGIN RSA PRIVATE KEY-----\n" + "MIIa" * 12})[0])
+        notices = branch("grok/c", {"tests/test_x.py": "@unittest.skip\ndef test_a():\n", "AGENTS.md": "no rules\n"})[1]
+        self.assertIn("skips a test", " ".join(notices))
+        self.assertIn("changes the rules", " ".join(notices))
+        branch("grok/d", {"a.txt": "mine\n"})
+        self.assertEqual(conduct.check(at, "main", others=[{"branch": "claude/z", "files": ["a.txt"]}])[1], ["claude/z also changes a.txt. Whichever is merged second has to be brought up to date."])
+        git(at, "checkout", "-q", "main")
+        (at / "a.txt").write_text("theirs\n")
+        git(at, "commit", "-qam", "Other")
+        self.assertIn("clashes with main in a.txt", " ".join(conduct.check(at, "main", "grok/d", "grok/d")[0]))
+
+    def test_the_agent_puts_right_what_the_check_finds(self):
+        self.on("claude")
+        m = self.give("claude", "SAY-READY FIX-LATER go\nSTEP Write a.txt key=ghp_" + "a1" * 20)
+        c = self.at("claude")
+        until(lambda: not self.desk.lines["claude"].ask)
+        self.assertEqual((c / "a.txt").read_text(), "clean\n", "it got one more turn for it")
+        self.assertNotIn("ghp_", git(c, "log", "-p"), "and the key never reached a commit")
+        self.assertNotIn("still finds", next(x for x in self.st.messages() if x["reply_to"] == m["seq"])["body"])
+
+    def test_it_hears_what_the_others_have_open_and_catches_up(self):
+        (self.src / "AGENTS.md").write_text("House rule: be kind.\n")
+        git(self.src, "add", "-A")
+        git(self.src, "commit", "-q", "-m", "Rules")
+        self.on("claude", "grok")
+        self.give("grok", "go\nSTEP Write a.txt groks")
+        until(lambda: not self.desk.lines["grok"].ask)
+        (self.src / "new.txt").write_text("merged meanwhile\n")
+        git(self.src, "add", "-A")
+        git(self.src, "commit", "-q", "-m", "Merge something")
+        self.give("claude", "go\nSTEP Write a.txt claudes")
+        p = json.loads((self.cfg.data / "prompts-claude").read_text(encoding="utf-8").splitlines()[-1])
+        self.assertIn("House rule: be kind.", p)
+        self.assertRegex(p, r"- grok, on grok/work-\S+: a\.txt")
+        until(lambda: not self.desk.lines["claude"].ask)
+        self.assertTrue((self.at("claude") / "new.txt").exists())
+        s, d = self.screen("GET", "/api/work/changes?agent=claude")
+        self.assertEqual([f["path"] for f in d["files"]], ["a.txt"], "what was merged isn't counted as its own")
+        self.assertIn("Grok is changing the same lines in a.txt", " ".join(d["notices"]))
+
+    @unittest.skipUnless((ROOT.parent / ".git").exists(), "not started from Git")
+    def test_the_check_runs_as_a_command(self):
+        r = subprocess.run([sys.executable, str(ROOT), "conduct", "--onto", "HEAD", "--branch", "claude/x"], cwd=ROOT.parent, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("changes nothing", r.stdout)
+
+
 class Pushing(WorkBase):
     def setUp(self):
         super().setUp()
@@ -283,8 +434,13 @@ class Pushing(WorkBase):
         self.on("claude")
         self.desk._save("claude", remote=str(self.far))
         self.give("claude", "go\nSTEP " + step)
+        return self.seen()
+
+    def seen(self):
         until(lambda: not self.desk.lines["claude"].ask)
-        return self.screen("GET", "/api/work/changes?agent=claude")[1]
+        d = self.screen("GET", "/api/work/changes?agent=claude")[1]
+        self.desk._save("claude", reviews={"head": d["head"], "by": {"grok": "approve", "gemini": "approve"}})
+        return d
 
     def test_the_version_that_was_shown_goes_to_its_own_branch(self):
         d = self.ready("Write a.txt better")
@@ -298,14 +454,14 @@ class Pushing(WorkBase):
 
     def test_a_key_is_never_pushed(self):
         d = self.ready("Write a.txt key=" + "ghp_" + "a1" * 20)
-        s, r = self.screen("POST", "/api/work/push", {"agent": "claude", "head": d["head"]})
-        self.assertEqual(s, 409)
-        self.assertIn("a key", r["error"])
+        self.assertIn("a key", " ".join(d["stops"]))
+        self.assertEqual(self.screen("POST", "/api/work/push", {"agent": "claude", "head": d["head"]})[0], 409)
+        self.assertIn("still finds", self.st.messages()[-1]["body"], "the answer says so")
+        self.assertNotIn("ghp_", git(self.at("claude"), "log", "-p"), "and it isn't committed")
         self.give("claude", "go\nSTEP Write a.txt clean")
-        until(lambda: not self.desk.lines["claude"].ask)
-        d = self.screen("GET", "/api/work/changes?agent=claude")[1]
-        self.assertEqual(self.screen("POST", "/api/work/push", {"agent": "claude", "head": d["head"]})[0], 409, "it's still in the branch's history")
-        self.assertEqual(git(self.far, "branch"), "")
+        d = self.seen()
+        self.assertEqual(d["stops"], [])
+        self.assertEqual(self.screen("POST", "/api/work/push", {"agent": "claude", "head": d["head"]})[0], 200)
         s, r = self.screen("POST", "/api/work/on", {"agent": "claude", "path": str(self.src), "fresh": True})
         self.assertEqual(s, 200, r)
         self.assertEqual((self.at("claude") / "a.txt").read_text(), "one\n")

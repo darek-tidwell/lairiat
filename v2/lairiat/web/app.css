@@ -133,7 +133,7 @@ dialog section{display:grid;grid-template-columns:30px minmax(0,1fr);gap:12px;bo
 #page{display:grid;gap:12px;max-width:760px}#page textarea{min-height:46vh;width:100%;font-size:16px;line-height:1.55}
 
 .card pre,#code pre{white-space:pre-wrap;overflow-wrap:anywhere;font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:14px;max-height:40vh;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:0}
-.card .bad,#code .bad{color:var(--red)}#code>ul{list-style:disc;padding-left:20px;margin:8px 0}#code>p{max-width:760px}#code summary{cursor:pointer;padding:4px 0}#code code{overflow-wrap:anywhere}
+.card .bad,#code .bad{color:var(--red)}#code>ul{list-style:disc;padding-left:20px;margin:8px 0}#code>p{max-width:760px}.found{list-style:disc;padding-left:20px}#code summary{cursor:pointer;padding:4px 0}#code code{overflow-wrap:anywhere}
 .crewcard>.card,.crewcard>details,.crewcard>.by{grid-column:2/-1}.crewcard>.by input{flex:1 1 320px}.writing .card{margin:8px 0;max-width:760px}
 .patch span{display:block}.patch .plus{color:var(--done)}.patch .minus{color:var(--red)}.patch .dim{color:var(--dim)}.files li{display:flex;justify-content:space-between;gap:12px;padding:3px 0;max-width:640px}.files span{color:var(--dim);white-space:nowrap}
 .log li{padding:5px 0;border-top:1px solid var(--line)}.log span{color:var(--dim)}.log code{display:block;font-size:13px}

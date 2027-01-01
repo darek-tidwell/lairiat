@@ -90,6 +90,11 @@ def main():
     s.add_argument("--agent", default="claude")
     s = sub.add_parser("gate", help="Antigravity hook: asks the hub before each step in work mode")
     s.add_argument("--agent", required=True)
+    s.add_argument("--at", default="work")
+    s = sub.add_parser("conduct", help="check the branch that is open here against the rules in AGENTS.md")
+    s.add_argument("--onto", default="origin/main")
+    s.add_argument("--branch", default="")
+    s.add_argument("--others", default="", help=argparse.SUPPRESS)
     s = sub.add_parser("key", help="show the path of an agent's or webhook's key file")
     s.add_argument("name")
     s = sub.add_parser("import", help="copy an old Agent_comms.md into the log (stop the hub first)")
@@ -118,7 +123,10 @@ def main():
         return run(a.agent, a.moment)
     if a.cmd == "gate":
         from .work import gate_main
-        return gate_main(a.agent)
+        return gate_main(a.agent, a.at)
+    if a.cmd == "conduct":
+        from .conduct import main as run
+        raise SystemExit(run(a.onto, a.branch, a.others))
     if a.cmd == "key":
         cfg = Config()
         ok = a.name in cfg.agents or a.name.removeprefix("hook-") in (cfg.values.get("webhooks") or {})

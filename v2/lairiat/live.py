@@ -700,7 +700,8 @@ class Line:
         try:
             text = self.prompt(a)
             limit = float(self.cfg.get("timeout_seconds", 540))
-            reply = prog.hand(text, show, going, time.monotonic() + limit)
+            until = time.monotonic() + limit
+            reply = self.finish(prog.hand(text, show, going, until), show, going, until)
             if not reply.strip():
                 raise RuntimeError("It finished without an answer.")
             prog.turns += 1
@@ -736,6 +737,9 @@ class Line:
                 self.drop(not ok)
             elif not st.closed:
                 self.say("ready")
+
+    def finish(self, reply, show, going, until):
+        return reply
 
     def note(self, text):
         if text != self.slow:
@@ -780,7 +784,7 @@ class Lines:
         line = self.lines.get(agent)
         if line and not seat:
             self.wanted.add(seq)
-            for one in (line, self.hub.work.lines.get(agent)):
+            for one in (line, self.hub.work.lines.get(agent), self.hub.work.readers.get(agent)):
                 if one:
                     one.tries.pop(seq, None)
                     one.retry()

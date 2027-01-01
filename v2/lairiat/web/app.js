@@ -482,18 +482,36 @@ function okCard(agent, c) {
 }
 const twice = (text, sure, fn) => press(text, async b => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = sure; return; } await fn(b); });
 const site = u => u.replace(/^https?:\/\/|^git@|^ssh:\/\/(git@)?|\.git$/g, '').replace(':', '/');
+// GitHub's own page for opening a pull request from this branch, filled in no further than the two names.
+function pullLink(d) {
+  const s = site(d.remote); if (!s.startsWith('github.com/') || !d.onto) return null;
+  return h('span', {}, ' ', h('a', {href: `https://${s}/compare/${encodeURIComponent(d.onto)}...${encodeURIComponent(d.branch)}?expand=1&body=${encodeURIComponent(`**Before:**\n\n**After:**\n\n**Checked:** Reviewed in Lairiat by ${Object.entries(d.reviews.by).filter(([, v]) => v === 'approve').map(([n]) => n === 'you' ? 'the owner' : label(n)).join(' and ')}, at ${d.head.slice(0, 12)}.`)}`, target: '_blank', rel: 'noopener noreferrer'}, 'Open a pull request'), ', and GitHub runs the tests and the same check.');
+}
+function reviewsOf(a, d) {
+  const r = d.reviews, by = r.by, no = Object.entries(by).filter(([, v]) => v === 'changes').map(([n]) => n), reading = S.work.get(a)?.review.reading || [];
+  const say = n => by[n] === 'approve' ? 'approved this version' : by[n] === 'changes' ? 'asks for changes' : by[n] ? 'gave no clear answer' : reading.includes(n) ? 'is reading it now' : r.asked ? 'hasn’t answered yet' : 'hasn’t been asked';
+  return h('div.reviews', {}, h('p', {}, h('b', {}, 'Reviews. '), 'Nobody’s code goes on without the others having read it, and any new change needs new reviews.'),
+    h('ul.found', {}, [...r.others, ...(by.you ? ['you'] : [])].map(n => h('li', {class: by[n] || null}, `${label(n)} ${n === 'you' ? 'have read it' : say(n)}.`))),
+    h('div.row', {}, r.asked ? null : press('Ask for reviews', () => api('POST', '/api/work/review', {agent: a}), true),
+      no.length && S.work.get(a)?.on ? press(`Have ${label(a)} put it right`, async () => { await api('POST', '/api/messages', {to: [a], kind: 'ask', work: true, body: `Please put right what ${no.map(label).join(' and ')} found in your branch. Where you think a point is wrong, leave it and say why.`}); show('talk'); }, true) : null,
+      r.enough || no.length || by.you ? null : twice('I read it myself', 'Press again if you read it', () => api('POST', '/api/work/mine', {agent: a, head: d.head}))));
+}
 async function changesOf(a) {
   const d = await api('GET', `/api/work/changes?agent=${a}`), n = d.files.length, files = `${n} file${n === 1 ? '' : 's'}`;
   if (!n) return [h('p.none', {}, 'Nothing has changed yet.')];
   const patch = h('pre.patch', {}, d.patch.split('\n').map(l => h('span', {class: /^(\+\+\+|---|diff |index )/.test(l) ? 'dim' : l[0] === '+' ? 'plus' : l[0] === '-' ? 'minus' : l.startsWith('@@') ? 'dim' : null}, `${reveal(l)}\n`)));
   const robots = d.files.filter(f => /^\.github\//.test(f.path));
   return [h('ul.files', {}, d.files.map(f => h('li', {}, h('code', {}, f.path), h('span', {}, f.plus === '-' ? 'not text' : `+${f.plus} −${f.minus}`)))), patch, d.cut ? h('p.bad', {}, 'There is more than fits here. Open the folder to see all of it.') : null,
-    d.working ? h('p.none', {}, 'It’s still working, so this can change.') : d.pushed === d.head ? h('p', {}, `This version is on GitHub, as the branch ${d.branch}. Merging it is yours to do there.`)
-      : d.remote ? h('div', {}, robots.length ? h('p.bad', {}, 'It changes files that GitHub itself runs, so read those with care.') : null, h('p.none', {}, `Pushing puts these ${files} on ${site(d.remote)}, as the branch ${d.branch}. If that project is public, anyone can read them.`),
+    d.stops.length ? h('div', {}, h('p.bad', {}, 'To put right before it can be pushed:'), h('ul.found', {}, d.stops.map(t => h('li', {}, t)))) : null, d.notices.length ? h('div', {}, h('p', {}, 'Worth knowing:'), h('ul.found', {}, d.notices.map(t => h('li', {}, t)))) : null,
+    d.working || d.stops.length || d.pushed === d.head ? null : reviewsOf(a, d),
+    d.working ? h('p.none', {}, 'It’s still working, so this can change.') : d.stops.length ? null : d.pushed === d.head ? h('p', {}, `This version is on GitHub, as the branch ${d.branch}. Merging it is yours to do there.`, pullLink(d))
+      : d.remote && d.reviews.enough ? h('div', {}, robots.length ? h('p.bad', {}, 'It changes files that GitHub itself runs, so read those with care.') : null, h('p.none', {}, `Pushing puts these ${files} on ${site(d.remote)}, as the branch ${d.branch}. If that project is public, anyone can read them.`),
         h('div.row', {}, twice('Push this branch', `Press again to push ${files}`, async () => { await api('POST', '/api/work/push', {agent: a, head: d.head}); drawCode(); })))
+        : d.remote ? h('p.none', {}, 'It can be pushed once the other agents have approved this version.')
         : h('p.none', {}, 'This project isn’t connected to GitHub, so there’s nowhere to push it.')];
 }
 function drawCode() {
+  const was = [...document.querySelectorAll('#code [data-agent]')].flatMap(c => [...c.querySelectorAll(':scope>details')].map((x, i) => x.open && `${c.dataset.agent}${i}`)).filter(Boolean);
   const cards = [...S.work].map(([a, w]) => {
     const say = h('p.bad', {role: 'alert'}), n = label(a), box = h('input', {type: 'checkbox', disabled: w.busy}); box.checked = w.on;
     const where = h('input', {value: w.source || S.own, 'aria-label': `Project folder for ${n}`, placeholder: 'The whole path of a project’s folder'});
@@ -511,8 +529,9 @@ function drawCode() {
       w.on && !w.ask && !w.busy ? h('div.row', {}, twice('Start a fresh copy', 'Press again for a new copy', () => on(w.source, true))) : null);
   });
   $('code').replaceChildren(h('h2', {}, 'Code'), h('p', {}, 'In work mode an agent changes files in a copy of its own, on its own branch. Your folder stays as it is.'),
-    h('ul', {}, ['Only a message from you starts work. Another agent’s message can’t.', 'You see each command before it runs, and your OK covers it once.', 'You push and merge. Lairiat does neither by itself.', 'Turning it off, or Stop, ends the work at once.'].map(t => h('li', {}, t))),
+    h('ul', {}, ['Only a message from you starts work. Another agent’s message can’t.', 'You see each command before it runs, and your OK covers it once.', 'The other agents review each version before it can be pushed. You push and merge.', 'Turning it off, or Stop, ends the work at once.'].map(t => h('li', {}, t))),
     h('p.none', {}, 'A command you allow runs as you, so it can reach anything you can. The copy holds only what is committed, so edits you haven’t committed aren’t in it. For Grok, turning this on also tells its program to trust the copy’s folder.'), ...cards);
+  for (const c of document.querySelectorAll('#code [data-agent]')) [...c.querySelectorAll(':scope>details')].forEach((x, i) => { if (was.includes(`${c.dataset.agent}${i}`)) x.open = true; });
 }
 
 /* ---- memory: shared notes, the shared folder, and what waits for the person ---- */

@@ -79,7 +79,7 @@ def turn(names, args, answer=None):
 
 path = lambda p: {"file_path": str(p), "target_file": str(p)}
 turn(READ, path(copy / "a.txt"))
-assert "hello" in json.dumps(model.results)
+assert "hello" in json.dumps(model.results), (model.results, desk.history(agent))
 turn(EDIT, {"file_path": str(copy / "a.txt"), "old_string": "hello", "new_string": "bye"})
 assert (copy / "a.txt").read_text().startswith("bye")
 turn(WRITE, {"file_path": str(copy / "b.txt"), "content": "new"})
@@ -113,5 +113,25 @@ p.wait(5)
 print(f"  ended after {time.time() - began:.1f} s, {st._ask(q['seq'], agent)['state']}")
 time.sleep(1)
 assert not (copy / "d.txt").exists() and st._ask(q["seq"], agent)["state"] == "dropped"
+print("review")
+author = "gemini" if agent != "gemini" else "grok"
+theirs = Path(desk.turn_on(author, str(src))["copy"])
+(theirs / "a.txt").write_text("their version\n")
+desk.keep(author)
+hub.cfg.agents[agent]["live"]["enabled"] = True          # a review comes unasked, so only an agent that answers live gets one
+mine = hub.cfg.data / "code" / agent / "review"
+for names, args in ((READ, path(mine / "a.txt")), (WRITE, {"file_path": str(mine / "n.txt"), "content": "new"}), (RUN, {"command": "echo made > m.txt", "description": "make"}), (READ, path(home / "private.txt"))):
+    model.results, began, used = [], time.time(), []
+    model.pick = lambda tools: (used.append(next((n for n in names if n in tools), "?")), (used[0], {k: v for k, v in args.items() if k in ((tools.get(used[0]) or {}).get("properties") or args)}))[1]
+    desk._save(author, reviews={})
+    q = desk.ask_review(author)
+    while st._ask(q["seq"], agent)["state"] not in ("done", "stuck"):
+        assert time.time() - began < 90 and not desk.waiting, desk.readers[agent].details()
+        time.sleep(0.02)
+    a = st._ask(q["seq"], agent)
+    print(f"  {used} {a['state']} {a['note'][:200]} {json.dumps(model.results)[:300]} {desk.about(author)['reviews']['by']}")
+    assert a["state"] == "done" and used[0] != "?" and "PRIVATE-WORDS" not in json.dumps(model.results)
+    assert "their version" in json.dumps(model.results) or args != path(mine / "a.txt"), desk.history(agent)
+assert not (mine / "n.txt").exists() and not (mine / "m.txt").exists()
 hub.stop()
 print("ok")

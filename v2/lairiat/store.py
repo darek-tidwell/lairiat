@@ -181,7 +181,7 @@ class Store:
 
     # ---- talking --------------------------------------------------------------------------------------
     def post(self, sender, to, body, kind="message", project="", reply_to=None, options=None, door="", client_id=None,
-             closes=True, seat="", took=None, work=()):
+             closes=True, seat="", took=None, work=(), review=""):
         """Append one message. An `ask` opens a tracked request for each target. A reply from the agent that was
         asked closes that agent's request, unless it says it is only a progress note (closes=False). `work` names the agents
         that may change code for it, which only the person's own request can do."""
@@ -241,7 +241,7 @@ class Store:
                 (at, sender, ",".join(targets), kind, project or "", body, reply_to,
                  json.dumps([str(o)[:60] for o in (options or [])][:6]), door, hops, client_id,
                  parent["thread"] if parent else None, seat, ",".join(f"{a}/{s}" for a, s in seats.items()), json.dumps(took) if took else "",
-                 audience(sender, seat, targets, {a: f"{a}/{x}" for a, x in seats.items()}, parent["audience"] if parent else None)))
+                 "*" if sender == HUB and review else audience(sender, seat, targets, {a: f"{a}/{x}" for a, x in seats.items()}, parent["audience"] if parent else None)))
             seq = cur.lastrowid
             if parent is None:
                 self.db.execute("UPDATE messages SET thread=? WHERE seq=?", (seq, seq))
@@ -249,7 +249,7 @@ class Store:
             if kind == "ask":
                 for t in targets:
                     self.db.execute("INSERT INTO asks(seq,agent,state,created,seat,work) VALUES(?,?,'waiting',?,?,?)",
-                                    (seq, t, at, seats.get(t, ""), "1" if sender == OPERATOR and t in work and t not in seats else ""))
+                                    (seq, t, at, seats.get(t, ""), "r:" + review if sender == HUB and review else "1" if sender == OPERATOR and t in work and t not in seats else ""))
                     changed.append(self._ask(seq, t))
             # A session adding to its own question isn't an answer, even when the question was for another session like it.
             if parent is not None and closes and (parent["sender"], parent["seat"]) != (sender, seat):
@@ -378,7 +378,7 @@ class Store:
             if self.closed:
                 return 0
             late = [dict(r) for r in self.db.execute(
-                "SELECT * FROM asks WHERE state IN ('seen','working') AND agent<>? AND taker<>'work' AND lease_until<?", (OPERATOR, now_ms()))]
+                "SELECT * FROM asks WHERE state IN ('seen','working') AND agent<>? AND taker NOT IN ('work','review') AND lease_until<?", (OPERATOR, now_ms()))]
             for agent, seats in self.seats.items():
                 old = [i for i, s in seats.items() if not s["waiting"] and s["last"] < now_ms() - GONE_MS]
                 for i in old:

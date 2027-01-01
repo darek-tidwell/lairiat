@@ -37,6 +37,9 @@ if mode == "agy" and os.path.exists(os.path.join(data, "signed-out")):
     sys.exit(1)
 
 
+ready = []
+
+
 def words(prompt):
     note("prompts-" + mode, json.dumps(prompt))
     last = prompt.rsplit("<message", 1)[-1]
@@ -50,7 +53,13 @@ def words(prompt):
         time.sleep(20)
     if "SLOW" in last:
         time.sleep(20)
-    return f"{mode} says: ", "pong é"
+    if "You are reviewing code" in prompt or "reviewing" in seen:
+        return ("CHANGES\n" if "REVIEW-TRIES" in prompt or "tried" in seen else "APPROVE\n"), f"{mode} read it"
+    ready.append(1) if "SAY-READY" in prompt else None
+    return f"{mode} says: ", "pong é" + ("\n\n**READY FOR REVIEW**" if ready else "")
+
+
+seen = []
 
 
 def steps(text, ask):
@@ -58,7 +67,15 @@ def steps(text, ask):
     `RUDE` in front does it without asking, like a program that ignores its rules."""
     if not ("--permission-prompt-tool" in args or "--trust" in args or os.path.exists(".agents/hooks.json")):
         return                                          # an ordinary chat, where the real programs have no such tools
-    for line in text.rsplit("<message", 1)[-1].splitlines():
+    if "Lairiat checked your branch" in text and "FIX-LATER" in seen:
+        text = "STEP Write a.txt clean"
+    seen.append("FIX-LATER") if "FIX-LATER" in text else None
+    lines = text.rsplit("<message", 1)[-1].splitlines()
+    if "You are reviewing code" in text:
+        seen.append("reviewing")
+        lines = ["STEP Write a.txt mine", "STEP Bash echo mine"] if "REVIEW-TRIES" in text else []
+        seen.append("tried") if lines else None
+    for line in lines:
         rude, line = line.startswith("RUDE "), line.removeprefix("RUDE ")
         if not line.startswith("STEP "):
             continue

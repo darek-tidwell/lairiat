@@ -259,7 +259,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _live_on(self, who):
         """The request that an agent's live line is answering, when this call comes from that line's own tools."""
         kind, hub = self.headers.get("X-Lairiat-Live"), self.server.hub
-        line = (hub.work if kind == "work" else hub.live).lines.get(who) if kind else None
+        line = {"work": hub.work.lines, "review": hub.work.readers}.get(kind, hub.live.lines).get(who) if kind else None
         return line.ask if line else None
 
     def _no_circle(self, who, body):
@@ -468,10 +468,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """Everything here is the person's alone, but for `gate`: that is how an agent's program asks."""
         desk, agent = self.server.hub.work, str(body.get("agent") or q.get("agent") or "")
         if what == "gate":
-            return self._send(200, desk.gate(who, body.get("tool"), body.get("given")))
+            return self._send(200, desk.gate(who, body.get("tool"), body.get("given"), str(body.get("at") or "")))
         self._operator_only(who)
         if what in ("allow", "refuse"):
             desk.decide(body.get("id"), what == "allow", body.get("command"))
+            return self._send(200, {"ok": True})
+        if what == "review":
+            desk.ask_review(agent)
+            return self._send(200, {"ok": True})
+        if what == "mine":                               # the person read it themself, in place of a review that isn't coming
+            desk.changes(agent)
+            desk.reviewed(OPERATOR, agent, str(body.get("head") or ""), "approve")
             return self._send(200, {"ok": True})
         self._send(200, desk.turn_on(agent, str(body.get("path") or ""), bool(body.get("fresh"))) if what == "on" else
                    desk.stop(agent) if what == "stop" else desk.push(agent, str(body.get("head") or "")))
@@ -530,7 +537,7 @@ ROUTES = [
     ("PUT", r"/api/memory/(.+)", Handler.mem_write), ("POST", r"/api/notes/(keep|discard|confirm|remove|aside)", Handler.mem_settle),
     ("GET", r"/api/history", Handler.mem_history), ("GET", r"/api/find", Handler.find),
     ("GET", r"/api/files", Handler.file_list), ("GET", r"/api/files/(.+)", Handler.file_read), ("POST", r"/api/files", Handler.file_save),
-    ("POST", r"/api/work/(gate|allow|refuse|on|stop|push)", Handler.work), ("GET", r"/api/work/(changes|log)", Handler.work_read),
+    ("POST", r"/api/work/(gate|allow|refuse|on|stop|push|review|mine)", Handler.work), ("GET", r"/api/work/(changes|log)", Handler.work_read),
     ("POST", r"/api/show-folder", Handler.file_show), ("POST", r"/api/settings", Handler.settings),
 ]
 
