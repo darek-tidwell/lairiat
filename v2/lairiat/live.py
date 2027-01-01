@@ -82,6 +82,10 @@ def clean(text):
     return re.sub(r"\b(?=[\w-]*\d)[\w-]{24,}\b", "[id]", text)
 
 
+class Late(RuntimeError):
+    """The time for it ran out."""
+
+
 class Silent(Died):
     """It took the message and never showed a sign of it."""
 
@@ -180,7 +184,7 @@ class Program:
                 if self.asked and not self.heard and time.monotonic() - self.asked > float(self.cfg.get("quiet_seconds", QUIET_SECONDS)):
                     raise Silent(f"{self.program} took the message and then showed no sign of it. " + " ".join(list(self.errors)[-2:]))
                 if time.monotonic() > until:
-                    raise RuntimeError("No answer in time, so it was stopped.")
+                    raise Late("No answer in time, so it was stopped.")
                 continue
             if d is None:
                 raise self.ended()
@@ -363,8 +367,11 @@ class Grok(Program):
                                  "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}}, None, lambda: True, end)
         exe, args = self.door()
         env = {"LAIRIAT_LIVE": "1", "LAIRIAT_DATA": str(self.hub.cfg.data), "LAIRIAT_PORT": str(self.hub.port())}
-        self.session = self.call("session/new", {"cwd": str(self.work), "_meta": {"yoloMode": False}, "mcpServers": [] if "Lairiat's own tools" in self.less else [
-            {"name": "lairiat", "command": exe, "args": args, "env": [{"name": k, "value": v} for k, v in env.items()]}]}, None, lambda: True, end)["sessionId"]
+        try:
+            self.session = self.call("session/new", {"cwd": str(self.work), "_meta": {"yoloMode": False}, "mcpServers": [] if "Lairiat's own tools" in self.less else [
+                {"name": "lairiat", "command": exe, "args": args, "env": [{"name": k, "value": v} for k, v in env.items()]}]}, None, lambda: True, time.monotonic() + 15)["sessionId"]
+        except Late:                                      # it loads Lairiat's tools here, and waits a minute for ones that don't start
+            raise Silent("grok didn't get past loading Lairiat's tools.")
 
     def call(self, method, params, hear, going, until):
         self.ids += 1
@@ -626,6 +633,8 @@ class Line:
             if isinstance(e, NeedsSignIn):
                 self.again = time.time() + 5
                 self.say("signin", str(e)[:300])
+            elif isinstance(e, Silent) and not self.bare:
+                self.bare, self.again = True, 0
             elif mode == "fast" and not self.plain and not isinstance(e, OSError):
                 self.plain = True                         # perhaps this version or plan doesn't have the quick setting: go without it
                 self.again = 0

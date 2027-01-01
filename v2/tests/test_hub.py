@@ -547,7 +547,7 @@ class LiveSilence(LiveBase):
     def test_a_program_that_shows_no_sign_is_restarted_once_then_said(self):
         self.ready("claude")
         m = self.ask("claude", "MUTE", "stuck")
-        self.assertEqual(len(self.wrote("starts-claude")), 2)
+        self.assertEqual(len(self.wrote("prompts-claude")), 2)
         note = self.st._ask(m["seq"], "claude")["note"]
         self.assertIn("showed no sign", note)
         self.assertNotIn("someone", note, "nobody's folder or address goes on show")
@@ -562,7 +562,7 @@ class LiveSilence(LiveBase):
         until(lambda: self.line("claude")["slow"] == "no sign yet", 5)
         self.assertEqual(self.screen("POST", f"/api/requests/{m['seq']}/any", {"agent": "claude"})[0], 200)
         until(lambda: self.st._ask(m["seq"], "claude")["state"] == "stuck")
-        self.assertEqual(len(self.wrote("starts-claude")), 3, "the first, the one they asked for, and its one restart")
+        self.assertEqual(len(self.wrote("prompts-claude")), 3, "the first, the one they asked for, and its one restart")
 
     def test_the_test_button_names_the_part_that_stops_it(self):
         self.ready("claude")
