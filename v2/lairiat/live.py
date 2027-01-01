@@ -104,7 +104,9 @@ class Program:
 
     def env(self):
         keep = {k: v for k, v in os.environ.items() if k.upper() not in API_KEYS}
-        return {**keep, "LAIRIAT_AGENT": self.agent, "LAIRIAT_LIVE": "1", "LAIRIAT_DATA": str(self.hub.cfg.data), "LAIRIAT_PORT": str(self.hub.port()),
+        # Claude Code and Grok load Lairiat's tools before the first answer and wait 30 seconds or more for them, in silence. They take
+        # well under one. Both makers document this setting.
+        return {"MCP_TIMEOUT": "5000", "CLAUDE_CODE_MCP_STARTUP_WAIT_MS": "5000", **keep, "LAIRIAT_AGENT": self.agent, "LAIRIAT_LIVE": "1", "LAIRIAT_DATA": str(self.hub.cfg.data), "LAIRIAT_PORT": str(self.hub.port()),
                 "PYTHONIOENCODING": "utf-8", **{k: str(v) for k, v in (self.cfg.get("env") or {}).items()}}
 
     def door(self):
@@ -244,10 +246,6 @@ class Program:
 
 class Claude(Program):
     program = "claude"
-
-    def env(self):
-        # It loads Lairiat's tools before its first answer and waits 30 seconds for them, in silence. They take well under one.
-        return {"MCP_TIMEOUT": "5000", "CLAUDE_CODE_MCP_STARTUP_WAIT_MS": "5000", **super().env()}
 
     def groups(self, mode):
         door = self.hub.cfg.data / "live-claude.json"
