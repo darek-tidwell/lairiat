@@ -94,15 +94,26 @@ def git(where, *args, timeout=120, ok=(0,)):
     return r.stdout.decode("utf-8", "replace")
 
 
-def bare(at):
-    """Take the programs' settings out of a copy, before a program opens there. They stay as they are in the branch."""
-    gone = []
+def bare(at, home):
+    """Take the programs' settings out of a copy, before a program opens there. They stay as they are in the branch.
+
+    This deletes, so it works only under Lairiat's own folder for copies, and never goes through a link to somewhere else."""
+    at, gone = Path(at).resolve(), []
+    if Path(home).resolve() not in at.parents:
+        raise Refused("That isn't one of Lairiat's own copies.", 500)
     for top, folders, names in os.walk(at):
+        real = {f for f in folders if os.path.realpath(os.path.join(top, f)) == os.path.join(os.path.realpath(top), f)}
         for n in [n for n in folders + names if n.lower() in SETTINGS]:
             p = os.path.join(top, n)
-            shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
+            if n in real:
+                shutil.rmtree(p)
+            else:                                         # a file, or a link: only the link goes, which on Windows can count as a folder
+                try:
+                    os.unlink(p)
+                except OSError:
+                    os.rmdir(p)
             gone.append(os.path.relpath(p, at))
-        folders[:] = [f for f in folders if f.lower() not in KEEP_OUT]
+        folders[:] = [f for f in folders if f in real and f.lower() not in KEEP_OUT]
     return gone
 
 
@@ -178,7 +189,7 @@ def inside(copy, path, write=False):
 
 
 READS = {"read", "glob", "grep", "ls", "readfile", "listdir", "read_file", "list_dir", "list_directory", "view_file", "grep_search", "find_by_name", "search_file_content"}
-WRITES = {"edit", "write", "multiedit", "notebookedit", "searchreplace", "search_replace", "strreplace", "write_file", "edit_file", "create_file"}
+WRITES = {"edit", "write", "multiedit", "notebookedit", "searchreplace", "search_replace", "strreplace", "write_file", "edit_file", "create_file", "delete", "delete_file"}
 RUNS = {"bash", "powershell", "run_command", "run_terminal_command", "shell"}
 PLAIN = {"todowrite", "todo_write", "taskcreate", "taskupdate", "tasklist", "taskget"}
 
@@ -419,7 +430,7 @@ class WorkLine(Line):
             self.tell()
 
     def start(self):
-        bare(self.cfg["cwd"])
+        bare(self.cfg["cwd"], self.hub.cfg.data / "code")
         return super().start()
 
     def does(self, tool, given):
