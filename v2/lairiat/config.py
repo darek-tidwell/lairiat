@@ -78,11 +78,12 @@ def session_name(text):
 
 
 def atomic_write(path, data):
-    """Temp name, then rename, so a reader sees the old file or the new one and never half of one."""
+    """Temp name, then rename, so a reader sees the old file or the new one and never half of one.
+    The temp name is the writer's own: two threads can write one file at once, as Claude and Titan do when both open their program."""
     path = Path(path)
     if isinstance(data, str):
         data = data.encode("utf-8")
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
     tmp.write_bytes(data)
     import time
     for attempt in range(8):

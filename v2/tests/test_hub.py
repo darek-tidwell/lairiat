@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from lairiat import importer, install, setup                                  # noqa: E402
 from lairiat.client import Client, HubDown, HubError           # noqa: E402
-from lairiat.config import Config, merge                              # noqa: E402
+from lairiat.config import Config, atomic_write, merge                         # noqa: E402
 from lairiat.mcp import Shim                                   # noqa: E402
 from lairiat.server import Hub                                 # noqa: E402
 from lairiat.store import Refused, Store                       # noqa: E402
@@ -120,6 +120,27 @@ class Talking(Base):
         self.st.post("you", [], "50% off")
         self.st.post("you", [], "nothing")
         self.assertEqual(len(self.st.messages(q="0%")), 1)
+
+
+class OneFileManyWriters(unittest.TestCase):
+    def test_nobody_takes_anothers_temp_file_away(self):
+        with tempfile.TemporaryDirectory() as d:
+            at, bad = Path(d) / "x.json", []
+
+            def write(n):
+                for _ in range(40):
+                    try:
+                        atomic_write(at, str(n) * 2000)
+                    except OSError as e:
+                        bad.append(e)
+            ts = [threading.Thread(target=write, args=(n,)) for n in range(4)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+            self.assertEqual(bad, [])
+            self.assertEqual(os.listdir(d), ["x.json"])
+            self.assertEqual(len(set(at.read_text())), 1, "never half of two")
 
 
 class Threads(Base):

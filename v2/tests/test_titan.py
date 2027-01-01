@@ -24,6 +24,7 @@ class Titan(Base):
 
     def test_what_went_missing_shows(self):
         s, d = self.ask("DROP look at v2/app.js line 40, don't touch `setup()` or https://example.org/a, and tell @grok")
+        self.assertEqual(s, 200, d)
         self.assertEqual(d["lost"], ["v2/app.js", "40", "`setup()`", "https://example.org/a", "@grok", "a “don’t”, “only” or “without”"])
         self.assertEqual(lost("Don’t stop at 5:30", "Keep going past 5:30, don't stop"), [])
         self.assertEqual(lost("see C:\\dev\\x and #12", "See C:\\dev\\x and #12."), [])
