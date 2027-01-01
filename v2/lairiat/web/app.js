@@ -1,0 +1,478 @@
+'use strict';
+{
+const $ = id => document.getElementById(id);
+const S = {agents: new Map(), msgs: new Map(), asks: new Map(), pages: [], projects: [], me: 'you', label: 'You', view: 'talk',
+  to: new Set(), re: null, only: '', who: '', q: '', found: null, newer: 0, page: null, bridge: '', setup: null, told: new Set()};
+const OPEN = ['waiting', 'seen', 'working', 'stuck'];
+
+/* ---- small helpers ---- */
+// Every value from the hub is placed as text, never as markup: messages are written by other programs.
+function h(tag, props, ...kids) {
+  const [name, ...cls] = tag.split('.');
+  const e = document.createElement(name || 'div');
+  if (cls.length) e.className = cls.join(' ');
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (v === true && !k.startsWith('aria-')) e.setAttribute(k, '');
+    else if (v != null && (v !== false || k.startsWith('aria-'))) e.setAttribute(k, v);
+  }
+  e.append(...kids.flat().filter(k => k != null && k !== false));
+  return e;
+}
+const NS = 'http://www.w3.org/2000/svg';
+function loop(name, cls = '') {
+  const s = document.createElementNS(NS, 'svg'), c = document.createElementNS(NS, 'circle'), t = document.createElementNS(NS, 'text');
+  s.setAttribute('viewBox', '0 0 30 30'); s.setAttribute('class', `loop ${color(name)} ${cls}`); s.setAttribute('aria-hidden', 'true');
+  c.setAttribute('cx', 15); c.setAttribute('cy', 15); c.setAttribute('r', 13);
+  t.setAttribute('x', 15); t.setAttribute('y', 19.6); t.textContent = label(name)[0].toUpperCase();
+  s.append(c, t); return s;
+}
+const label = n => n === 'you' ? S.label : n === 'hub' ? 'Lairiat' : S.agents.get(n)?.label || n;
+const color = n => n === 'you' || n === 'hub' ? n : ['claude', 'gemini', 'grok'].includes(S.agents.get(n)?.color) ? S.agents.get(n).color : 'other';
+// "claude/website" is one open session of Claude; "claude" is whichever one takes it.
+const full = key => { const [n, seat] = key.split('/'); return label(n) + (seat ? ` · ${seat}` : ''); };
+const toNames = m => m.targets.map(t => full((m.seats || []).find(s => s.split('/')[0] === t) || t)).join(', ');
+const fromName = m => full(m.sender + (m.seat ? `/${m.seat}` : ''));
+const seatsOf = n => S.agents.get(n)?.seats || [];
+function span(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m` : `${Math.floor(s / 86400)}d`;
+}
+const clock = t => new Date(t).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+const dayKey = t => new Date(t).toDateString();
+function dayName(t) {
+  const d = new Date(t), y = new Date(); y.setDate(y.getDate() - 1);
+  return dayKey(t) === new Date().toDateString() ? 'Today' : dayKey(t) === y.toDateString() ? 'Yesterday'
+    : d.toLocaleDateString([], {weekday: 'long', month: 'long', day: 'numeric'});
+}
+const short = (s, n = 90) => { s = s.replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+async function api(method, path, body) {
+  let r;
+  try {
+    r = await fetch(path, {method, headers: method === 'GET' ? {} : {'Content-Type': 'application/json', 'X-Lairiat': '1'}, body: body && JSON.stringify(body)});
+  } catch { throw new Error('The hub isn’t answering. Check that its window is still open.'); }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(d.error || `The hub said ${r.status}.`), {data: d, status: r.status});
+  return d;
+}
+const oops = e => { $('oops').textContent = e ? e.message : ''; };
+const tick = (since, pre = '') => h('time', {'data-since': since}, pre + span(Date.now() - since));
+
+/* ---- message text: a small, safe subset of Markdown ---- */
+function inline(text) {
+  const out = [], rx = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|(https?:\/\/[^\s<>"')\]]+[^\s<>"')\].,;:!?])/g;
+  let at = 0, m;
+  while ((m = rx.exec(text))) {
+    out.push(text.slice(at, m.index));
+    out.push(m[1] ? h('code', {}, m[1]) : m[2] ? h('strong', {}, m[2]) : h('a', {href: m[3], target: '_blank', rel: 'noopener noreferrer'}, m[3]));
+    at = rx.lastIndex;
+  }
+  out.push(text.slice(at)); return out;
+}
+function rich(text) {
+  const box = h('div.text'), lines = text.split('\n');
+  let para = [], list = null;
+  const flush = () => { if (para.length) box.append(h('p', {}, para.flatMap((l, i) => i ? [h('br'), ...inline(l)] : inline(l)))); para = []; };
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]; let m;
+    if (/^```/.test(l)) {
+      flush(); list = null; const code = [];
+      while (++i < lines.length && !/^```/.test(lines[i])) code.push(lines[i]);
+      box.append(h('pre', {}, h('code', {}, code.join('\n'))));
+    } else if ((m = l.match(/^\s*(?:[-*•]|(\d+)[.)])\s+(.*)/))) {
+      flush(); const kind = m[1] ? 'ol' : 'ul';
+      if (!list || list.localName !== kind) box.append(list = h(kind, {start: m[1] && m[1] !== '1' ? m[1] : null}));
+      list.append(h('li', {}, inline(m[2])));
+    } else if ((m = l.match(/^#{1,6}\s+(.*)/))) { flush(); list = null; box.append(h('h3', {}, inline(m[1])));
+    } else if (!l.trim()) { flush(); if (!/^\s*(?:[-*•]|\d+[.)])\s/.test(lines[i + 1] || '')) list = null;
+    } else { list = null; para.push(l); }
+  }
+  flush(); return box;
+}
+
+/* ---- talk ---- */
+const asksOf = seq => [...S.asks.values()].filter(a => a.seq === seq);
+function track(a) {
+  const n = full(a.agent + (a.seat ? `/${a.seat}` : '')), say = {
+    waiting: [h('b', {}, `${n}: waiting `), tick(a.created)],
+    seen: [h('b', {}, `${n}: handed over `), tick(a.seen || a.created)],
+    working: [h('b', {}, `${n}: working `), tick(a.claimed || a.created)],
+    done: [h('b', {}, `${n} answered `), `in ${span(a.closed - a.created)}`],
+    stuck: [h('b', {}, `${n} is stuck. `), a.note || ''], dropped: [`${n}: dropped`]}[a.state];
+  return h(`span.${a.state}`, {title: a.state === 'waiting' ? a.note : null}, say);
+}
+function msgNode(m) {
+  const re = m.reply_to && S.msgs.get(m.reply_to), text = rich(m.body), asks = asksOf(m.seq);
+  const n = h('article.msg', {id: `m${m.seq}`, 'data-day': dayKey(m.at)}, loop(m.sender), h('div', {},
+    h('div.who', {}, h('strong', {}, fromName(m)), m.targets.length ? h('span', {}, `to ${toNames(m)}`) : null,
+      m.project ? h('span', {}, m.project) : null, m.door === 'carried' ? h('span', {}, 'pasted in by hand') : null,
+      m.door === 'import' ? h('span', {}, 'from the old log') : null,
+      h('time.at', {datetime: new Date(m.at).toISOString(), title: `Message ${m.seq}, ${new Date(m.at).toLocaleString()}`}, clock(m.at))),
+    m.reply_to ? h('button.re', {type: 'button', onclick: () => jump(m.reply_to)}, re ? `Re: ${short(re.body)}` : `Re: message ${m.reply_to}`) : null,
+    text, asks.length ? h('div.track', {}, asks.map(track)) : null,
+    h('div.act', {}, h('button.quiet', {type: 'button', onclick: () => reply(m)}, 'Reply'),
+      h('button.quiet', {type: 'button', onclick: e => copy(m.body, e.target)}, 'Copy'))));
+  if (m.body.length > 1400) {
+    text.classList.add('fold');
+    const b = h('button.quiet', {type: 'button', onclick: () => { text.classList.toggle('fold'); b.textContent = text.classList.contains('fold') ? 'Show all' : 'Show less'; }}, 'Show all');
+    text.after(b);
+  }
+  return n;
+}
+const shown = m => (!S.only || m.project === S.only) && (!S.who || m.sender === S.who || m.targets.includes(S.who));
+const list = () => (S.found || [...S.msgs.values()].sort((a, b) => a.seq - b.seq)).filter(shown);
+const nearEnd = () => { const f = $('feed'); return f.scrollHeight - f.scrollTop - f.clientHeight < 120; };
+const toEnd = () => { $('feed').scrollTop = $('feed').scrollHeight; S.newer = 0; $('fresh').hidden = true; };
+function drawFeed(end = true) {
+  const out = []; let day = '';
+  for (const m of list()) {
+    if (dayKey(m.at) !== day) { day = dayKey(m.at); out.push(h('div.day', {}, dayName(m.at))); }
+    out.push(msgNode(m));
+  }
+  $('log').replaceChildren(...(out.length ? out : [h('p.none', {}, S.found || S.only || S.who ? 'Nothing matches.' : 'No messages yet. Pick an agent below and ask it something.')]));
+  $('older').hidden = !!S.found || !S.msgs.size || Math.min(...S.msgs.keys()) <= 1;
+  $('clear').hidden = !(S.q || S.only || S.who);
+  if (end) toEnd();
+}
+function addMsg(m) {
+  if (S.msgs.has(m.seq)) return;
+  S.msgs.set(m.seq, m); addProject(m.project);
+  if (S.found || !shown(m)) return;
+  const stick = nearEnd() || m.sender === S.me, last = $('log').lastElementChild;
+  if (last?.classList.contains('none')) $('log').replaceChildren();
+  if (!last || last.dataset.day !== dayKey(m.at)) $('log').append(h('div.day', {}, dayName(m.at)));
+  $('log').append(msgNode(m));
+  if (stick && S.view === 'talk') toEnd();
+  else { S.newer++; $('fresh').textContent = `${S.newer} new message${S.newer > 1 ? 's' : ''}`; $('fresh').hidden = false; }
+}
+function redrawMsg(seq) { const m = S.msgs.get(seq), n = $(`m${seq}`); if (m && n) n.replaceWith(msgNode(m)); }
+async function jump(seq) {
+  if (S.q || S.only || S.who) { S.q = S.only = S.who = $('find').value = $('only').value = ''; S.found = null; drawFeed(false); drawCrew(); }
+  show('talk');
+  if (!S.msgs.has(seq)) { await older(seq).catch(oops); }
+  const n = $(`m${seq}`); if (!n) return;
+  n.scrollIntoView({block: 'center'}); n.classList.remove('flash'); void n.offsetWidth; n.classList.add('flash');
+}
+async function older(until) {
+  let first = Math.min(...S.msgs.keys());
+  for (let i = 0; i < 20; i++) {
+    const d = await api('GET', `/api/messages?limit=200&before=${first}`);
+    d.messages.forEach(m => S.msgs.set(m.seq, m));
+    if (!d.messages.length || !until || d.messages[0].seq <= until) break;
+    first = d.messages[0].seq;
+  }
+  const f = $('feed'), from = f.scrollHeight - f.scrollTop; drawFeed(false); f.scrollTop = f.scrollHeight - from;
+}
+async function copy(text, b) {
+  const was = b.textContent;
+  try { await navigator.clipboard.writeText(text); b.textContent = 'Copied'; } catch { b.textContent = 'Couldn’t copy'; }
+  setTimeout(() => { b.textContent = was; }, 1500);
+}
+
+/* ---- composer ---- */
+function reply(m) {
+  S.re = m.seq; S.to = new Set((m.sender === S.me ? m.targets.map(t => (m.seats || []).find(s => s.split('/')[0] === t) || t)
+    : [m.sender + (m.seat ? `/${m.seat}` : '')]).filter(k => S.agents.has(k.split('/')[0])));
+  $('re').hidden = false; $('re').firstElementChild.textContent = `Replying to ${fromName(m)}: ${short(m.body, 70)}`; drawTo(); $('text').focus();
+}
+function unreply() { S.re = null; $('re').hidden = true; }
+function drawTo() {
+  const chip = (key, text, title) => h('button', {type: 'button', 'data-key': key, 'aria-pressed': S.to.has(key), title, onclick: () => { pick(key, !S.to.has(key)); }}, text);
+  $('to').replaceChildren(...[...S.agents.values()].flatMap(a => {
+    const open = seatsOf(a.name).map(s => s.name), chosen = [...S.to].find(k => k.startsWith(a.name + '/'))?.split('/')[1];
+    const show = open.length > 1 ? open : [];
+    if (chosen && !show.includes(chosen)) show.push(chosen);
+    return [chip(a.name, show.length ? `Any ${a.label}` : a.label, show.length ? `Whichever ${a.label} takes it first` : null),
+      ...show.map(s => chip(`${a.name}/${s}`, `${a.label} · ${s}`, open.includes(s) ? seatsOf(a.name).find(x => x.name === s).where : 'Not open now. It waits until a session with this name opens.'))];
+  }));
+}
+// One message goes to one session of an agent, so picking another replaces it.
+function pick(key, on = true) {
+  for (const k of [...S.to]) if (k.split('/')[0] === key.split('/')[0]) S.to.delete(k);
+  if (on) S.to.add(key);
+  for (const b of $('to').children) b.setAttribute('aria-pressed', S.to.has(b.dataset.key));
+  if (key.includes('/')) { drawTo(); if (on) [...$('to').children].find(b => b.dataset.key === key)?.focus(); }
+  remember();
+}
+function mention() {          // "@claude/website " in the text picks that session
+  const m = $('text').value.slice(0, $('text').selectionStart).match(/(?:^|\s)@([a-z][\w-]*)(?:\/([\w.-]+))?\s$/i); if (!m) return;
+  const [n, seat] = [m[1].toLowerCase(), m[2]?.toLowerCase()];
+  if (S.agents.has(n) && (!seat || seatsOf(n).some(s => s.name === seat))) pick(seat ? `${n}/${seat}` : n);
+}
+function remember() { try { localStorage.setItem('lairiat-to', JSON.stringify([...S.to])); } catch {} }
+function saveDraft() { try { localStorage.setItem('lairiat-draft', $('text').value); } catch {} }
+async function send(e) {
+  e?.preventDefault(); oops();
+  const body = $('text').value.trim(); if (!body) return $('text').focus();
+  if ($('need').checked && !S.to.size) return oops(new Error('Pick who should answer, or turn off “Needs an answer”.'));
+  $('go').disabled = true;
+  S.sending = S.sending?.body === body ? S.sending : {body, id: crypto.randomUUID()};      // a retry is the same message, not a second one
+  try {
+    addMsg(await api('POST', '/api/messages', {to: [...S.to], body, kind: $('need').checked ? 'ask' : 'message', project: $('project').value.trim(),
+      reply_to: S.re, client_id: S.sending.id}));
+    $('text').value = ''; S.sending = null; saveDraft(); unreply(); toEnd();
+  } catch (err) { oops(err); }
+  $('go').disabled = false; $('text').focus();
+}
+function addProject(p) {
+  if (!p || S.projects.includes(p)) return;
+  S.projects.push(p); drawProjects();
+}
+function drawProjects() {
+  $('projects').replaceChildren(...S.projects.map(p => h('option', {value: p})));
+  $('only').replaceChildren(h('option', {value: ''}, 'All projects'), ...S.projects.map(p => h('option', {value: p}, p))); $('only').value = S.only;
+}
+
+/* ---- agents ---- */
+const live = a => a.live || Date.now() - (a.last || 0) < 45000;
+const busy = a => a.running || [...S.asks.values()].some(x => x.agent === a.name && x.state === 'working');
+const mood = a => busy(a) ? 'busy' : live(a) ? 'live' : '';
+function condition(a) {
+  return busy(a) ? 'Working' : a.live ? 'Listening' : live(a) ? 'Connected' : a.wake ? (S.paused ? 'Asleep, wake-ups paused' : 'Asleep, wakes when asked') : 'Asleep';
+}
+function drawCrew() {
+  $('crew').replaceChildren(...[...S.agents.values()].map(a => h('li', {}, h('button.agent', {type: 'button', 'aria-pressed': S.who === a.name,
+    title: `Show only messages with ${a.label}`, onclick: () => { S.who = S.who === a.name ? '' : a.name; show('talk'); drawCrew(); drawFeed(); }},
+    loop(a.name, mood(a)), h('span', {}, a.label, h('small', {}, condition(a)))),
+    seatsOf(a.name).map(s => h('button.seat', {type: 'button', title: `Write to this session. ${s.where}`, onclick: () => { show('talk'); pick(`${a.name}/${s.name}`); $('text').focus(); }},
+      h('i', {class: s.live ? 'on' : null}), s.name)),
+    nextStep(a.name, true))));
+}
+
+/* ---- setup: install, connect ---- */
+async function loadSetup() { try { S.setup = await api('GET', '/api/setup'); } catch {} }
+async function setUp(path, body, say) {
+  if (say) say.textContent = '';
+  try { S.setup = await api('POST', path, body); if (path === '/api/setup' && body.on) S.told.add(body.agent); } catch (e) { await loadSetup(); drawSetup(); if (S.view === 'agents') await drawAgents(); S.trouble = {...S.trouble, [body.agent]: e.message}; drawSetup(); if (S.view === 'agents') await drawAgents(); return drawCrew(); }
+  if (S.trouble) delete S.trouble[body.agent];
+  drawCrew(); drawSetup(); if (S.view === 'agents') drawAgents();
+}
+const missing = p => p && !p.found && p.connected === 'missing';
+function nextStep(n, small) {        // the one thing left to do for this agent, as a button
+  const p = S.setup?.agents[n]; if (!p) return null;
+  const go = (text, fn) => h(small ? 'button.step' : 'button.go', {type: 'button', onclick: e => { e.target.disabled = true; fn(); }}, text);
+  if (p.installing) return h(small ? 'span.step' : 'p', {}, small ? 'Installing' : `Installing ${p.label}. This can take a few minutes.`);
+  if (p.connected === 'off') return go('Connect', () => { if (small) { show('agents'); } setUp('/api/setup', {agent: n, on: true}); });
+  if (missing(p)) return go(small ? 'Install' : 'Download and install', () => { if (small) { openSetup(); drawCrew(); } else setUp('/api/install', {agent: n}); });
+  return null;
+}
+function setupPart(n) {
+  const p = S.setup?.agents[n]; if (!p) return null;
+  const say = S.trouble?.[n] || p.failed || (!['on', 'off', 'missing', ''].includes(p.connected) ? p.connected : '');
+  const lines = [], row = h('div.row', {}, nextStep(n));
+  const source = `Runs ${p.maker}’s own installer: `;
+  if (p.connected === 'on') {
+    lines.push(h('p', {}, h('b', {}, 'Connected. '), !seatsOf(n).length && S.told.has(n) ? `Close and reopen ${p.label} so it notices, then ask it to wait on the hub.` : ''));
+    row.append(h('button', {type: 'button', onclick: () => setUp('/api/setup', {agent: n, on: false})}, 'Disconnect'));
+  } else if (p.connected === 'off') lines.push(h('p', {}, `Connecting adds Lairiat to ${p.label}’s settings${n === 'claude' ? ', and has it check for requests as it starts and before it goes idle' : ''}. Disconnect takes it out again.`));
+  if (!p.found && !p.installing) {
+    lines.push(h('p', {}, h('b', {}, `The “${p.program}” program isn’t installed on this Windows account. `.replace('Windows account', S.setup.can_open ? 'Windows account' : 'account')),
+      p.connected === 'missing' ? '' : `Sessions you open in the ${p.label.split(' ')[0]} app can still connect. Lairiat needs the program only to wake it.`));
+    if (!missing(p)) row.append(h('button', {type: 'button', onclick: () => setUp('/api/install', {agent: n})}, 'Download and install'));
+    lines.push(h('p', {}, source, h('code', {}, p.command)));
+  }
+  if (p.found && S.setup.can_open && !seatsOf(n).length) row.append(h('button', {type: 'button', title: 'Opens it in a window of its own', onclick: () => setUp('/api/open', {agent: n})}, `Open ${p.label} to sign in`));
+  return h('div.setup', {}, lines, say ? h('p.bad', {role: 'alert'}, say) : null, row.children.length ? row : null);
+}
+function drawSetup() {
+  if (!$('setup').hasAttribute('open') || !S.setup) return;
+  const rows = Object.entries(S.setup.agents), ready = rows.every(([, p]) => p.found && p.connected === 'on');
+  $('setup').replaceChildren(h('h2', {}, ready ? 'Your agents are set up' : 'Set up your agents'),
+    h('p', {}, ready ? 'Everything is installed and connected.' : 'Lairiat looked for each agent’s program on this computer. Nothing is installed or changed until you press its button.'),
+    ...rows.map(([n, p]) => h('section', {}, loop(n), h('div', {}, h('h3', {}, p.label), setupPart(n),
+      !p.found && !p.skip && !p.installing ? h('button.quiet', {type: 'button', onclick: () => setUp('/api/skip', {agent: n})}, `Don’t ask about ${p.label} again`) : null))),
+    h('div.row', {}, h('button', {type: 'button', onclick: closeSetup}, ready ? 'Done' : 'Close')));
+}
+function openSetup() { const d = $('setup'); if (!d.hasAttribute('open')) d.showModal ? d.showModal() : d.setAttribute('open', ''); drawSetup(); }
+function closeSetup() { const d = $('setup'); d.close ? d.close() : d.removeAttribute('open'); }
+async function drawAgents() {
+  let all = [...S.asks.values()];
+  try { all = (await api('GET', '/api/requests?all=1')).requests; } catch {}
+  if (S.view !== 'agents') return;
+  const cards = [...S.agents.values()].map(a => {
+    const took = all.filter(x => x.agent === a.name && x.state === 'done').map(x => x.closed - x.created).sort((x, y) => x - y);
+    const waiting = all.filter(x => x.agent === a.name && OPEN.includes(x.state));
+    const paste = h('textarea', {rows: 4, 'aria-label': `Answer from ${a.label}`, placeholder: `Paste ${a.label}’s answer`});
+    const say = h('p.bad', {role: 'alert'});
+    const carry = h('div.carry', {hidden: true}, paste, h('div.row', {}, h('button.go', {type: 'button', onclick: async () => {
+      try { await api('POST', '/api/messages', {as: a.name, to: [], body: paste.value, reply_to: waiting[0].seq, kind: 'result'}); drawAgents(); } catch (e) { say.textContent = e.message; }
+    }}, waiting[0] ? `Post as the answer to “${short(waiting[0].body, 40)}”` : 'Post')), say);
+    return h('div.crewcard', {}, loop(a.name, mood(a)), h('div', {}, h('h3', {}, a.label), h('p', {}, condition(a)),
+      h('p', {}, took.length ? ['Usually answers in ', h('b', {}, span(took[Math.floor(took.length / 2)])), `, from ${took.length} request${took.length > 1 ? 's' : ''}`] : 'No answers yet'),
+      h('p', {class: a.program && !a.found ? 'bad' : null}, a.program ? (a.found ? `Lairiat can start “${a.program}” on this computer.` : S.setup?.agents[a.name] ? '' : `“${a.program}” isn’t installed on this account, so Lairiat can’t wake it.`) : 'No program set, so it can’t be woken.'),
+      a.last_run ? h('p', {class: a.last_run.ok ? null : 'bad'}, a.last_run.ok ? `Last wake-up ${clock(a.last_run.at)}, ${a.last_run.seconds}s` : `Last wake-up failed: ${a.last_run.note}`) : null),
+      h('label.switch', {}, wakeBox(a, say), h('i'), 'Wake when asked'), setupPart(a.name),
+      seatsOf(a.name).length ? h('ul.seats', {}, seatsOf(a.name).map(s => h('li', {}, h('i', {class: s.live ? 'on' : null}), seatName(a, s, say), h('small', {}, s.where),
+        h('button', {type: 'button', onclick: () => { show('talk'); pick(`${a.name}/${s.name}`); $('text').focus(); }}, 'Write to it')))) : null,
+      waiting.length ? h('div.row', {}, h('button', {type: 'button', onclick: async e => { const b = e.target; try { copy((await api('GET', `/api/brief?agent=${a.name}`)).brief, b); } catch (x) { say.textContent = x.message; } }}, 'Copy its requests'),
+        h('button', {type: 'button', onclick: () => { carry.hidden = !carry.hidden; if (!carry.hidden) paste.focus(); }}, 'Paste an answer')) : null, carry);
+  });
+  const ask = 'Notification' in window && Notification.permission === 'default' && h('div.row', {}, h('button', {type: 'button', onclick: async () => { await Notification.requestPermission(); drawAgents(); }}, 'Alert me on this computer when something needs me'));
+  const win = S.setup?.at_sign_in, boot = h('input', {type: 'checkbox'});
+  boot.checked = win === 'on'; boot.addEventListener('change', () => setUp('/api/setup', {agent: 'windows', on: boot.checked}));
+  $('agents').replaceChildren(h('h2', {}, 'Agents'), win && win !== 'missing' ? h('label.switch', {}, boot, h('i'), 'Start Lairiat when I sign in to Windows') : '', h('p.none', {}, 'Waking starts the agent’s own program once for each request, and uses that plan’s limits. It’s off until you turn it on.'), h('div', {}, cards), ask || '',
+    h('p.none', {}, 'An agent that only works with files can use ', h('code', {}, S.bridge), '.'));
+}
+function seatName(a, s, say) {
+  const box = h('input', {value: s.name, maxlength: 24, 'aria-label': `Name of this ${a.label} session`});
+  box.addEventListener('change', async () => { try { await api('POST', '/api/name', {agent: a.name, id: s.id, name: box.value}); box.blur(); } catch (e) { box.value = s.name; say.parentElement.hidden = false; say.textContent = e.message; } });
+  box.addEventListener('keydown', e => { if (e.key === 'Enter') box.blur(); });
+  return box;
+}
+function wakeBox(a, say) {
+  const box = h('input', {type: 'checkbox', disabled: !a.program});
+  box.checked = a.wake;
+  box.addEventListener('change', async () => { try { await api('POST', '/api/settings', {wake: {[a.name]: box.checked}}); } catch (e) { box.checked = !box.checked; say.parentElement.hidden = false; say.textContent = e.message; } });
+  return box;
+}
+
+/* ---- for you, and requests ---- */
+const mine = () => [...S.asks.values()].filter(a => a.agent === S.me && OPEN.includes(a.state)).sort((a, b) => a.seq - b.seq);
+const theirs = () => [...S.asks.values()].filter(a => a.agent !== S.me && OPEN.includes(a.state)).sort((a, b) => (b.state === 'stuck') - (a.state === 'stuck') || a.seq - b.seq);
+const srcOf = a => S.msgs.get(a.seq) || a;
+async function answer(a, text, card) {
+  try { await api('POST', '/api/messages', {to: [], body: text, reply_to: a.seq, kind: 'result'}); } catch (e) { card.append(h('p.bad', {role: 'alert'}, e.message)); }
+}
+function drawSide() {
+  // Don't redraw under someone's typing: an answer half written stays put.
+  const typing = $('side').contains(document.activeElement) && document.activeElement.localName === 'textarea' && document.activeElement.value;
+  const me = mine(), them = theirs();
+  for (const [id, n] of [['n-you', me.length], ['n-work', them.length]]) { $(id).textContent = n; $(id).hidden = !n; }
+  document.title = me.length ? `(${me.length}) Lairiat` : 'Lairiat';
+  if (typing) return;
+  const cards = me.map(a => {
+    const m = srcOf(a), box = h('textarea', {rows: 2, 'aria-label': 'Your answer', placeholder: 'Your answer'});
+    const card = h('div.card.ask', {}, h('div.who', {}, h('strong', {}, m === a ? full(a.sender + (a.from_seat ? `/${a.from_seat}` : '')) : fromName(m)), m.project ? h('span', {}, m.project) : null, h('span.at', {}, tick(a.created))), rich(m.body),
+      m.options?.length ? h('div.row', {}, m.options.map(o => h('button', {type: 'button', onclick: () => answer(a, o, card)}, o))) : null,
+      box, h('div.row', {}, h('button.go', {type: 'button', onclick: () => box.value.trim() ? answer(a, box.value, card) : box.focus()}, 'Answer'),
+        h('button', {type: 'button', onclick: () => move(a, 'done')}, 'No answer needed')));
+    return card;
+  });
+  $('side').replaceChildren(h('h2', {}, 'Needs you'), ...(cards.length ? cards : [h('p.none', {}, 'Nothing is waiting for you.')]),
+    h('h2', {}, 'With the agents'), ...(them.length ? them.map(a => h('button.line', {type: 'button', onclick: () => jump(a.seq)},
+      h('span', {}, short(srcOf(a).body, 80)), h('em', {}, tick(a.state === 'working' ? a.claimed : a.created)),
+      h(`em.${a.state}`, {}, h('b', {}, `${full(a.agent + (a.seat ? `/${a.seat}` : ''))}: ${{waiting: 'waiting', seen: 'handed over', working: 'working', stuck: 'stuck'}[a.state]}`)))) : [h('p.none', {}, 'No open requests.')]));
+}
+async function move(a, to) { try { await api('POST', `/api/requests/${a.seq}/${to}`, {agent: a.agent}); } catch (e) { oops(e); } }
+async function drawWork() {
+  let done = [];
+  try { done = (await api('GET', '/api/requests?all=1')).requests.filter(a => a.state === 'done').reverse().slice(0, 12); } catch {}
+  if (S.view !== 'work') return;
+  const them = theirs(), col = (name, items, none) => h('div', {}, h('h3', {}, name, h('span', {}, items.length || '')), items.length ? items.map(a => {
+    const m = srcOf(a);
+    return h('div.card', {}, h('div.who', {}, h('strong', {}, full(a.agent + (a.seat ? `/${a.seat}` : ''))), m.project ? h('span', {}, m.project) : null,
+      h('span.at', {}, a.state === 'done' ? `in ${span(a.closed - a.created)}` : tick(a.state === 'working' ? a.claimed : a.created))), rich(short(m.body, 220)),
+      a.note && a.state !== 'done' ? h('p', {class: a.state === 'stuck' ? 'bad' : 'none'}, a.note) : null,
+      a.seat && a.state === 'waiting' && !seatsOf(a.agent).some(s => s.name === a.seat) ? h('p.none', {}, `${full(`${a.agent}/${a.seat}`)} isn’t open.`) : null,
+      h('div.row', {}, h('button', {type: 'button', onclick: () => jump(a.seq)}, 'Open'), a.seat && a.state !== 'done' && a.state !== 'working' ? h('button', {type: 'button', onclick: async () => { try { await api('POST', `/api/requests/${a.seq}/any`, {agent: a.agent}); } catch (e) { oops(e); } }}, `Let any ${label(a.agent)} answer`) : null, a.state === 'stuck' || a.state === 'working' ? h('button', {type: 'button', onclick: () => move(a, 'release')}, 'Try again') : null,
+        a.state !== 'done' ? h('button', {type: 'button', onclick: () => move(a, 'drop')}, 'Drop') : null));
+  }) : h('p.none', {}, none));
+  $('work').replaceChildren(h('h2', {}, 'Requests'), h('div', {id: 'board'}, col('Waiting', them.filter(a => a.state === 'waiting' || a.state === 'seen'), 'Nothing is waiting.'),
+    col('Being worked on', them.filter(a => a.state === 'working'), 'Nobody is on anything.'), col('Stuck', them.filter(a => a.state === 'stuck'), 'Nothing is stuck.'), col('Answered', done, 'No answers yet.')));
+}
+
+/* ---- memory ---- */
+async function openPage(path) {
+  try { S.page = path ? await api('GET', `/api/memory/${encodeURIComponent(path)}`) : {path: '', version: 0, body: ''}; S.edit = !path; } catch (e) { S.page = null; }
+  drawMemory();
+}
+function drawMemory() {
+  const p = S.page, side = h('div', {}, h('ul', {}, S.pages.map(x => h('li', {}, h('button', {type: 'button', 'aria-current': p?.path === x.path, onclick: () => openPage(x.path)}, x.path, h('small', {}, x.first))))),
+    h('div.row', {}, h('button', {type: 'button', onclick: () => openPage('')}, 'New page')));
+  let page = h('p.none', {}, S.pages.length ? 'Pick a page to read it.' : 'Lasting facts and decisions go here, one subject to a page. Every agent can read them, and each change keeps the version before it.');
+  if (p && !S.edit) page = h('div', {id: 'page'}, h('h2', {}, p.path), h('p.none', {}, `Version ${p.version}, by ${label(p.by)}, ${new Date(p.at).toLocaleString()}`), rich(p.body),
+    h('div.row', {}, h('button', {type: 'button', onclick: () => { S.edit = true; drawMemory(); }}, 'Edit')));
+  else if (p) {
+    const name = h('input', {placeholder: 'Name, like projects/website', 'aria-label': 'Page name', value: p.path, readonly: !!p.version}), text = h('textarea', {'aria-label': 'Page text'}), say = h('p.bad', {role: 'alert'});
+    text.value = p.draft ?? p.body;
+    page = h('div', {id: 'page'}, name, text, say, h('div.row', {}, h('button.go', {type: 'button', onclick: async () => {
+      try { S.page = await api('PUT', `/api/memory/${encodeURIComponent(name.value.trim())}`, {body: text.value, if_version: p.version}); S.edit = false; drawMemory(); }
+      catch (e) { say.textContent = e.status === 409 ? `${e.message} Your text is still here; saving again replaces version ${e.data.version}.` : e.message; if (e.status === 409) p.version = e.data.version; }
+    }}, 'Save'), h('button', {type: 'button', onclick: () => { S.edit = false; if (!p.version) S.page = null; drawMemory(); }}, 'Cancel')));
+  }
+  $('memory').replaceChildren(h('h2', {}, 'Shared memory'), h('div', {id: 'pages'}, side, page));
+}
+
+/* ---- views and live updates ---- */
+function show(v) {
+  document.body.classList.toggle('you', v === 'side'); S.view = v;
+  for (const b of $('tabs').children) b.setAttribute('aria-selected', b.getAttribute('aria-controls') === v);
+  if (v !== 'side') for (const s of ['talk', 'work', 'memory', 'agents']) $(s).hidden = s !== v;
+  if (v === 'talk' && S.newer) toEnd();
+  ({work: drawWork, memory: drawMemory, agents: drawAgents}[v] || (() => {}))();
+}
+let later = 0;
+function settle() {      // several events in one instant cost one redraw
+  if (later) return;
+  later = requestAnimationFrame(() => {
+    later = 0; drawCrew(); drawSide();
+    if (S.view === 'work') drawWork();
+    if ([...S.agents.values()].map(a => a.name + seatsOf(a.name).map(s => s.name)).join() !== S.seated) { S.seated = [...S.agents.values()].map(a => a.name + seatsOf(a.name).map(s => s.name)).join(); drawTo(); drawSetup(); }
+    if (S.view === 'agents' && !$('agents').querySelector('.carry:not([hidden])') && !$('agents').contains(document.activeElement?.matches('input:not([type=checkbox])') ? document.activeElement : null)) drawAgents();
+  });
+}
+function link(text, bad) { $('link').textContent = text; $('link').classList.toggle('bad', !!bad); }
+const HEAR = {
+  message: m => { addMsg(m); settle(); },
+  ask: a => { const k = `${a.seq}:${a.agent}`, old = S.asks.get(k); S.asks.set(k, {...old, ...a}); redrawMsg(a.seq); settle();
+    if (a.agent === S.me && a.state === 'waiting' && !old) nudge(a); },
+  agent: a => { const x = S.agents.get(a.name); if (!x) return; const now = () => condition(x) + x.found + JSON.stringify((x.seats || []).map(s => [s.name, s.live])), was = now(); Object.assign(x, a); if (now() !== was || a.last_run) settle(); },
+  setup: async () => { await loadSetup(); drawSetup(); settle(); },
+  memory: async () => { try { S.pages = (await api('GET', '/api/memory')).pages; } catch {} if (S.view === 'memory' && !S.edit) drawMemory(); },
+  setting: s => { if (s.k === 'paused') { S.paused = $('pause').checked = s.v; settle(); } },
+  reload: () => start(),
+};
+function nudge(a) {
+  if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+    const n = new Notification(`${label(srcOf(a).sender)} needs you`, {body: short(srcOf(a).body, 140), tag: `ask${a.seq}`}); n.onclick = () => { window.focus(); show('talk'); };
+  }
+}
+let es;
+async function start() {
+  let d;
+  try { d = await api('GET', '/api/bootstrap'); } catch (e) { link(e.message, true); return void setTimeout(start, 2000); }
+  S.agents = new Map(d.agents.map(a => [a.name, a])); S.msgs = new Map(d.messages.map(m => [m.seq, m]));
+  S.asks = new Map(d.requests.map(a => [`${a.seq}:${a.agent}`, a])); S.pages = d.memory; S.me = d.me; S.label = d.operator_label; S.paused = $('pause').checked = d.paused; S.bridge = d.bridge;
+  S.projects = [...new Set([...d.projects, ...d.messages.map(m => m.project)].filter(Boolean))];
+  if (!S.ready) {
+    try { S.to = new Set(JSON.parse(localStorage.getItem('lairiat-to') || '[]').filter(k => { const [n, seat] = k.split('/'); return S.agents.has(n) && (!seat || seatsOf(n).some(s => s.name === seat)); })); $('text').value = localStorage.getItem('lairiat-draft') || ''; } catch {}
+    if (!S.to.size && S.agents.size) S.to.add(S.agents.keys().next().value);
+    S.ready = true; await loadSetup();
+    // The startup check: say so when a program is missing or not connected yet, unless the person said not to ask.
+    if (S.setup && Object.values(S.setup.agents).some(p => !p.skip && (!p.found || p.connected === 'off'))) openSetup();
+  }
+  // Closed requests aren't in the first load; fetch them so old messages keep their "answered in" line.
+  try { for (const a of (await api('GET', '/api/requests?all=1')).requests) if (!S.asks.has(`${a.seq}:${a.agent}`)) S.asks.set(`${a.seq}:${a.agent}`, a); } catch {}
+  drawTo(); drawProjects(); drawCrew(); drawFeed(); drawSide(); if (S.view !== 'talk') show(S.view);
+  es?.close(); es = new EventSource(`/api/events?since=${d.epoch}.${d.tick}`);
+  es.onopen = () => link('Live');
+  es.onerror = () => { link('Lost the hub, trying again', true); if (es.readyState === 2) setTimeout(start, 2000); };
+  for (const [k, fn] of Object.entries(HEAR)) es.addEventListener(k, e => fn(JSON.parse(e.data)));
+}
+
+/* ---- wiring ---- */
+$('say').addEventListener('submit', send);
+$('text').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(e); });
+$('text').addEventListener('input', () => { saveDraft(); mention(); });
+$('setup').addEventListener('click', e => { if (e.target === $('setup')) closeSetup(); });
+$('re-x').addEventListener('click', unreply);
+$('fresh').addEventListener('click', toEnd);
+$('feed').addEventListener('scroll', () => { if (S.newer && nearEnd()) { S.newer = 0; $('fresh').hidden = true; } }, {passive: true});
+$('older').addEventListener('click', () => older().catch(oops));
+$('only').addEventListener('change', e => { S.only = e.target.value; drawFeed(); });
+$('clear').addEventListener('click', () => { S.q = S.only = S.who = $('find').value = $('only').value = ''; S.found = null; drawFeed(); drawCrew(); });
+let wait;
+$('find').addEventListener('input', () => { clearTimeout(wait); wait = setTimeout(async () => {
+  const q = S.q = $('find').value.trim();
+  try { const r = q ? (await api('GET', `/api/messages?limit=200&q=${encodeURIComponent(q)}`)).messages : null; if (q === S.q) { S.found = r; drawFeed(); } } catch (e) { oops(e); }
+}, 150); });
+$('pause').addEventListener('change', async e => { try { await api('POST', '/api/settings', {paused: e.target.checked}); } catch (x) { e.target.checked = !e.target.checked; oops(x); } });
+$('tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) show(b.getAttribute('aria-controls')); });
+document.addEventListener('keydown', e => {
+  if (e.target.matches('input,textarea,select') || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === '/') { e.preventDefault(); show('talk'); $('find').focus(); } else if (e.key === 'n') { e.preventDefault(); show('talk'); $('text').focus(); }
+});
+setInterval(() => { if (!document.hidden) { for (const t of document.querySelectorAll('time[data-since]')) t.textContent = span(Date.now() - +t.dataset.since); } }, 1000);
+setInterval(() => S.ready && drawCrew(), 15000);
+start();
+}

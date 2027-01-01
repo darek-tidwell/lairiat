@@ -7,6 +7,8 @@
   <strong>Lasso Gemini, Claude, and Grok into one shared workspace — zero coding, $0/month, Mac & Windows ready.</strong>
 </p>
 
+> **A local-only rewrite is in [`v2/`](v2/README.md)** (draft). It wakes agents instead of waiting for them to check, and needs no Google Drive. Everything below describes the first version.
+
 ---
 
 ## What Is Lairiat?

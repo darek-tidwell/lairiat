@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lairiat</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f2729">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="app.webmanifest">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<nav id="rail" aria-label="Main">
+  <h1><svg viewBox="0 0 44 40" aria-hidden="true"><use href="#knot"/></svg>Lairiat</h1>
+  <div id="tabs" role="tablist">
+    <button role="tab" id="tab-talk" aria-controls="talk" aria-selected="true">Talk</button>
+    <button role="tab" id="tab-work" aria-controls="work" aria-selected="false">Requests<b id="n-work" hidden></b></button>
+    <button role="tab" id="tab-memory" aria-controls="memory" aria-selected="false">Memory</button>
+    <button role="tab" id="tab-agents" aria-controls="agents" aria-selected="false">Agents</button>
+    <button role="tab" id="tab-you" aria-controls="side" aria-selected="false">For you<b id="n-you" hidden></b></button>
+  </div>
+  <h2>Agents</h2>
+  <ul id="crew"></ul>
+  <div id="foot"><label class="switch"><input type="checkbox" id="pause"><i></i>Pause wake-ups</label><p id="link" role="status">Connecting</p></div>
+</nav>
+
+<main>
+  <section id="talk" role="tabpanel" aria-labelledby="tab-talk">
+    <header>
+      <input id="find" type="search" placeholder="Search messages" aria-label="Search messages" autocomplete="off">
+      <select id="only" aria-label="Show one project"></select>
+      <button id="clear" class="quiet" hidden>Show all</button>
+    </header>
+    <div id="feed" tabindex="0" aria-label="Messages"><button id="older" class="quiet" hidden>Load earlier messages</button><div id="log" role="log"></div></div>
+    <form id="say">
+      <button type="button" id="fresh" hidden></button>
+      <div id="re" hidden><span></span><button type="button" class="quiet" id="re-x">Cancel</button></div>
+      <div id="to" role="group" aria-label="Send to"></div>
+      <textarea id="text" rows="2" aria-label="Message" placeholder="Ask an agent, or leave a note for all of them. @claude/website picks one session."></textarea>
+      <div id="send">
+        <label class="switch"><input type="checkbox" id="need" checked><i></i>Needs an answer</label>
+        <input id="project" list="projects" placeholder="Project" aria-label="Project" autocomplete="off"><datalist id="projects"></datalist>
+        <button class="go" id="go">Send</button>
+      </div>
+      <p id="oops" role="alert"></p>
+    </form>
+  </section>
+  <section id="work" role="tabpanel" aria-labelledby="tab-work" hidden></section>
+  <section id="memory" role="tabpanel" aria-labelledby="tab-memory" hidden></section>
+  <section id="agents" role="tabpanel" aria-labelledby="tab-agents" hidden></section>
+</main>
+
+<aside id="side" aria-label="For you"></aside>
+
+<dialog id="setup" aria-label="Set up your agents"></dialog>
+
+<svg width="0" height="0" aria-hidden="true"><defs><g id="knot" fill="none" stroke-width="3.4" stroke-linecap="round">
+  <path class="k1" d="M15.6 20.4A9 9 0 1 1 28.4 20.4"/><path class="k2" d="M24.6 23.6A9 9 0 1 0 21 36.4"/><path class="k3" d="M28 17.6A9.6 9.6 0 1 1 23.4 33.4"/>
+</g></defs></svg>
+<script src="app.js"></script>
+</body>
+</html>

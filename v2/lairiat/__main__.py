@@ -1,0 +1,145 @@
+"""python -m lairiat [serve | setup | check | send | reply | wait | mcp | hook | key | import]"""
+import argparse
+import json
+import sys
+import time
+import webbrowser
+
+from . import __version__
+from .config import OPERATOR, Config, fail, which
+
+
+def serve(a):
+    from .server import Hub
+    cfg = Config()
+    if a.port is not None:
+        cfg.values["port"] = a.port
+    hub = Hub(cfg)
+    try:
+        port = hub.start()
+    except OSError:
+        url = f"http://127.0.0.1:{cfg['port']}"
+        import urllib.request
+        try:
+            with urllib.request.urlopen(url + "/api/health", timeout=2) as r:
+                if json.load(r).get("app") == "lairiat":
+                    print(f"Lairiat is already running at {url}")
+                    if a.open:
+                        webbrowser.open(url)
+                    return
+        except (OSError, ValueError):
+            pass
+        fail(f"Port {cfg['port']} is taken by another program. Set another \"port\" in {cfg.path}.")
+    url = f"http://127.0.0.1:{port}"
+    print(f"Lairiat {__version__} is running at {url}\nData: {cfg.data}\nClose this window or press Ctrl+C to stop.", flush=True)
+    if a.open:
+        webbrowser.open(url)
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        hub.stop()
+        print("Lairiat stopped.")
+
+
+def check(a):
+    cfg = Config()
+    print(f"Lairiat {__version__}, Python {sys.version.split()[0]}\nSettings: {cfg.path}\nFile door: {cfg.bridge}\n")
+    for n, v in cfg.agents.items():
+        w = v.get("wake") or {}
+        exe = (w.get("argv") or ["?"])[0]
+        print(f"{n:10} {exe:8} {'found at ' + which(exe) if which(exe) else 'not found':50} wake {'on' if w.get('enabled') else 'off'}")
+    from . import setup
+    print("\nSetup (python v2 setup):")
+    for s in setup.steps():
+        print(f"  {setup.state(s):8} {s.what}")
+
+
+def main():
+    for s in (sys.stdin, sys.stdout, sys.stderr):        # on Windows a pipe is read in the old code page unless told otherwise
+        if hasattr(s, "reconfigure"):
+            s.reconfigure(encoding="utf-8", errors="replace")
+    p = argparse.ArgumentParser(prog="lairiat", description=__doc__)
+    sub = p.add_subparsers(dest="cmd")
+    s = sub.add_parser("serve", help="run the hub")
+    s.add_argument("--open", action="store_true", help="open the screen in your browser")
+    s.add_argument("--port", type=int)
+    s = sub.add_parser("send", help="send a message as an agent")
+    s.add_argument("--agent", required=True)
+    s.add_argument("--ask", action="store_true")
+    s.add_argument("--project", default="")
+    s.add_argument("to")
+    s.add_argument("text", help="the message, or - to read it from standard input")
+    s = sub.add_parser("reply", help="answer a request as an agent")
+    s.add_argument("--agent", required=True)
+    s.add_argument("request", type=int)
+    s.add_argument("text", help="the answer, or - to read it from standard input")
+    s = sub.add_parser("wait", help="block until an agent has a request, then print it")
+    s.add_argument("--agent", required=True)
+    s.add_argument("--seconds", type=float, default=50)
+    s.add_argument("--session", default="", help="also take requests that name this session")
+    s = sub.add_parser("mcp", help="MCP server over standard input/output")
+    s.add_argument("--agent", required=True)
+    s.add_argument("--channel", action="store_true", help="push requests into an open Claude Code session (research preview)")
+    s = sub.add_parser("hook", help="Claude Code hook")
+    s.add_argument("moment", choices=("start", "stop"))
+    s.add_argument("--agent", default="claude")
+    s = sub.add_parser("key", help="show the path of an agent's or webhook's key file")
+    s.add_argument("name")
+    s = sub.add_parser("import", help="copy an old Agent_comms.md into the log (stop the hub first)")
+    s.add_argument("file")
+    s.add_argument("--me", required=True, help="the names you signed with in the old file, separated by commas")
+    s = sub.add_parser("setup", help="connect the agents on this computer, asking before each change")
+    s.add_argument("--yes", action="store_true", help="don't ask, make every change")
+    s.add_argument("--undo", action="store_true", help="take Lairiat's entries out again")
+    sub.add_parser("check", help="show what is set up on this computer")
+    a = p.parse_args()
+
+    if a.cmd in (None, "serve"):
+        if a.cmd is None:
+            a.open, a.port = True, None
+        return serve(a)
+    if a.cmd == "check":
+        return check(a)
+    if a.cmd == "setup":
+        from .setup import main as run
+        raise SystemExit(run(a.yes, a.undo))
+    if a.cmd == "mcp":
+        from .mcp import main as run
+        return run(a.agent, a.channel)
+    if a.cmd == "hook":
+        from .hook import main as run
+        return run(a.agent, a.moment)
+    if a.cmd == "key":
+        cfg = Config()
+        ok = a.name in cfg.agents or a.name.removeprefix("hook-") in (cfg.values.get("webhooks") or {})
+        if not ok or a.name == OPERATOR:
+            fail("No agent or webhook has that name.")
+        cfg.key(a.name)
+        return print(cfg.keys_dir / f"{a.name}.key")
+    if a.cmd == "import":
+        from .importer import run
+        from .store import Store
+        cfg = Config()
+        st = Store(cfg.data / "lairiat.db", cfg.agents)
+        with open(a.file, encoding="utf-8-sig") as f:
+            added, skipped = run(st, f.read(), a.me.split(","))
+        st.close()
+        return print(f"Added {added} old messages, skipped {skipped} (already there, empty, or from a name Lairiat doesn't know).")
+    from .client import Client, HubDown, HubError
+    try:
+        c = Client(a.agent, who={"X-Lairiat-Name": getattr(a, "session", "")})
+        if a.cmd == "wait":
+            d = c.wait(max(0, a.seconds))
+            print(d.get("brief") or "Nothing yet.")
+            raise SystemExit(0 if d["requests"] else 3)
+        text = sys.stdin.read().lstrip("\ufeff") if a.text == "-" else a.text
+        m = c.send(a.to, text, kind="ask" if a.ask else "message", project=a.project, door="cli") if a.cmd == "send" \
+            else c.send([], text, reply_to=a.request, kind="result", door="cli")
+        print(f"Posted as message {m['seq']}.")
+    except (HubDown, HubError) as e:
+        fail(str(e))
+
+
+if __name__ == "__main__":
+    main()
