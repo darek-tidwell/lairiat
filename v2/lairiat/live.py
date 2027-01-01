@@ -32,7 +32,8 @@ SIGN_IN = re.compile(r"not (logged|signed) in|log ?in\b|sign ?in\b|authenticat|u
 TURNS = 25                  # then a fresh program takes over, so a long history can't slow it down
 SHOW_SECONDS = 0.06         # how often the screen gets the words written so far
 HOW = ("You are in a live chat, so answer at once. Keep it short unless the request needs more, and look things up only when you have to. "
-       "Write only the answer: it is posted exactly as you write it. To ask another agent something, use the hub_ask tool.")
+       "Write only the answer: it is posted exactly as you write it. You can read files here and use the hub's tools, such as hub_ask to ask another "
+       "agent. You can't run commands or change files here, so don't try: say what you would do.")
 
 
 class NeedsSignIn(Exception):
@@ -302,7 +303,7 @@ class Grok(Program):
                 *(self.cfg.get("fast", ["--reasoning-effort", "low"]) if mode == "fast" else self.cfg.get("full", [])), "stdio"]
 
     def hello(self):
-        self.ids, self.session, end = 0, None, time.monotonic() + 30
+        self.ids, self.session, self.refused, end = 0, None, "", time.monotonic() + 30
         self.call("initialize", {"protocolVersion": 1, "clientInfo": {"name": "lairiat", "version": __version__},
                                  "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}}, None, lambda: True, end)
         exe, args = self.door()
@@ -321,7 +322,10 @@ class Grok(Program):
                 self.write({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.session}})
                 raise
             if "method" in d and "id" in d:
-                self.write({"jsonrpc": "2.0", "id": d["id"], **self.allow(d)})
+                r, fine = self.allow(d)
+                if not fine:
+                    self.refused = str(((d.get("params") or {}).get("toolCall") or {}).get("title") or "")[:120]
+                self.write({"jsonrpc": "2.0", "id": d["id"], **r})
             elif d.get("method") == "session/update" and hear:
                 hear((d.get("params") or {}).get("update") or {})
             elif d.get("id") == mine and "method" not in d:
@@ -335,16 +339,16 @@ class Grok(Program):
         """Grok asks before it uses a tool that isn't plain reading. Lairiat's own tools are fine; nothing else is, and a
         command that only mentions them isn't one of them."""
         if d["method"] != "session/request_permission":
-            return {"error": {"code": -32601, "message": "Not available here"}}
+            return {"error": {"code": -32601, "message": "Not available here"}}, False
         p = d.get("params") or {}
         given, choices = (p.get("toolCall") or {}).get("rawInput"), p.get("options") or []
         ours = isinstance(given, dict) and bool(re.fullmatch(r"lairiat__hub_\w+", str(given.get("tool_name"))))
         pick = next((o.get("optionId") for kind in (("allow_once", "allow_always") if ours else ("reject_once", "reject_always"))
                      for o in choices if o.get("kind") == kind), None)
-        return {"result": {"outcome": {"outcome": "selected", "optionId": pick} if pick else {"outcome": "cancelled"}}}
+        return {"result": {"outcome": {"outcome": "selected", "optionId": pick} if pick else {"outcome": "cancelled"}}}, ours
 
     def ask(self, text, show, going, until):
-        said = [""]
+        said, self.refused = [""], ""
 
         def hear(u):
             if u.get("sessionUpdate") == "agent_message_chunk":
@@ -354,7 +358,7 @@ class Grok(Program):
                 said[0] = ""
         r = self.call("session/prompt", {"sessionId": self.session, "prompt": [{"type": "text", "text": text}]}, hear, going, until)
         if r.get("stopReason") not in (None, "end_turn", "max_tokens"):
-            raise trouble(f"Grok stopped early ({r['stopReason']}).")
+            raise RuntimeError(f"Grok wanted to do something that needs your yes, so it stopped: {self.refused}" if self.refused else f"Grok stopped early ({r['stopReason']}).")
         return said[0]
 
 

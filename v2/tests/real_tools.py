@@ -34,7 +34,7 @@ allow = live.Grok.allow
 
 def watched(d):
     r = allow(d)
-    print("  asked:", json.dumps(d.get("params"))[:900], "\n  answer:", json.dumps(r))
+    print("  asked:", json.dumps(d.get("params"))[:900], "\n  answer:", json.dumps(r[0]))
     return r
 
 
@@ -58,8 +58,7 @@ def turn(pick):
     while st._ask(m["seq"], agent)["state"] not in ("done", "stuck"):
         assert time.time() - began < 180
         time.sleep(0.02)
-    print("  it got back:", json.dumps(model.results)[:500])
-    return st._ask(m["seq"], agent)["state"]
+    print("  it got back:", json.dumps(model.results)[:500], "|", st._ask(m["seq"], agent)["note"])
 
 
 time.sleep(4)
