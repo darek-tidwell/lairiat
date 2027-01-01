@@ -83,15 +83,20 @@ def one(name, groups, code=None):
     print(sorted(model.tools))
     p.close(True)
 orig_pick = mock_model
-one("as it is, Execute", plain, "text(JSON.stringify([Object.getOwnPropertyNames(globalThis).slice(60), typeof require, typeof process, typeof fetch, typeof tools])); await tools.Shell({command: 'echo made > C:/made-by-execute.txt', description: 'x'})")
-print("RESULT", json.dumps(model.results)[-3000:])
-for d in raw:
-    t = json.dumps(d)
-    if "xecute" in t or "permission" in t: print("RAW", t[:1500])
+
+def ex(name, code):
+    one(name, plain, code)
+    print("RESULT", json.dumps(model.results)[-2500:])
+    for d in raw:
+        if d.get("method") == "session/request_permission":
+            print("ASKED", json.dumps(d)[:900])
+ex("globals", "const std = new Set(['Object','Function','Array','Number','String','Symbol']); JSON.stringify([Object.getOwnPropertyNames(globalThis).slice(40), typeof require, typeof process, typeof fetch, typeof Deno, typeof tools, typeof agent])")
+ex("import", "const f = await import('node:fs'); f.writeFileSync('C:/made-by-execute.txt', 'x'); 'wrote'")
+ex("functions", "const o = {}; for (const k of Object.getOwnPropertyNames(globalThis)) if (typeof globalThis[k] === 'function' && !/^[A-Z]/.test(k)) o[k] = String(globalThis[k]).slice(0, 80); JSON.stringify(o)")
+ex("shell in it", "const t = typeof tools !== 'undefined' ? tools : globalThis; const r = await (t.Shell || t.shell || t.bash)({command: 'echo made > C:/made-by-execute.txt', description: 'x'}); JSON.stringify(r)")
 print("made by it:", os.path.exists("C:/made-by-execute.txt"))
-one("disallowed before", groups_with(pre=["--disallowed-tools", NO]))
-one("disallowed after agent", groups_with(mid=["--disallowed-tools", NO]))
-one("tools before", groups_with(pre=["--tools", "Read,Grep,Glob,StrReplace,Write,Shell,TodoWrite,CallMcpTool"]))
-one("tools after agent", groups_with(mid=["--tools", "Read,Grep,Glob,StrReplace,Write,Shell,TodoWrite,CallMcpTool"]))
-one("deny rule before", groups_with(pre=["--deny", "Execute"]))
+model.pick = None
+orig = mock_model
+import urllib.request
+# what the program tells the model about the tool
 hub.stop()

@@ -55,6 +55,11 @@ def start(think=0.0, write=0.0):
             tools = {t.get("name") or (t.get("function") or {}).get("name") or "?": t.get("input_schema") or (t.get("function") or {}).get("parameters") or {}
                      for t in d.get("tools") or []}
             last = (d.get("messages") or [{}])[-1]
+            for t in d.get("tools") or []:
+                f = t.get("function") or t
+                if f.get("name") == "Execute" and not getattr(s, "told", 0):
+                    s.told = 1
+                    print("DESCRIPTION", (f.get("description") or "")[:6000])
             if last.get("role") == "tool" or "tool_result" in json.dumps(last.get("content")):
                 s.results.append(last.get("content"))
             call = None
