@@ -1,0 +1,315 @@
+"""Work mode, with stand-in programs: who can start work, what is asked, what is refused, and that Stop stops."""
+import json
+import os
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_hub import ROOT, Base, live, until                    # noqa: E402
+from lairiat import work                                        # noqa: E402
+from lairiat.client import Client, HubError                     # noqa: E402
+from lairiat.store import Refused                               # noqa: E402
+
+
+def git(at, *a):
+    return subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgSign=false", *a], cwd=at, check=True, capture_output=True,
+                          text=True, encoding="utf-8").stdout.strip()
+
+
+class WorkBase(Base):
+    overrides = {"agents": {"claude": live("claude"), "gemini": live("agy"), "grok": live("grok")}}
+
+    def setUp(self):
+        super().setUp()
+        self.desk = self.hub.work
+        self.src = self.make("site", {"a.txt": "one\n", "docs/b.md": "two\n"})
+
+    def make(self, name, files, remote=""):
+        at = Path(self.tmp.name).resolve().parent / f"{Path(self.tmp.name).name}-src" / name
+        at.mkdir(parents=True)
+        import shutil
+        self.addCleanup(shutil.rmtree, at.parent, True)
+        git(at, "init", "-q", "-b", "main")
+        for f, t in files.items():
+            (at / f).parent.mkdir(parents=True, exist_ok=True)
+            (at / f).write_text(t, encoding="utf-8")
+        git(at, "add", "-A")
+        git(at, "commit", "-q", "-m", "start")
+        if remote:
+            git(at, "remote", "add", "origin", remote)
+        return at
+
+    def on(self, *agents):
+        for a in agents:
+            s, d = self.screen("POST", "/api/work/on", {"agent": a, "path": str(self.src)})
+            self.assertEqual(s, 200, d)
+
+    def at(self, agent):
+        return Path(self.desk.about(agent)["copy"])
+
+    def give(self, agent, text, state="done", work=True):
+        s, m = self.screen("POST", "/api/messages", {"to": [agent], "body": text, "kind": "ask", "work": work})
+        self.assertEqual(s, 200, m)
+        if state:
+            until(lambda: self.st._ask(m["seq"], agent)["state"] == state, 15)
+        return m
+
+    def shown(self, agent):
+        return until(lambda: self.desk.status(agent)["waiting"], 10)[0]
+
+    def steps(self, mode):
+        f = self.cfg.data / f"steps-{mode}"
+        return f.read_text(encoding="utf-8").splitlines() if f.exists() else []
+
+
+class Working(WorkBase):
+    def test_each_changes_its_own_copy_on_its_own_branch(self):
+        self.on("claude", "gemini", "grok")
+        for a, mode in (("claude", "claude"), ("gemini", "agy"), ("grok", "grok")):
+            m = self.give(a, f"please\nSTEP Write a.txt by-{a}")
+            self.assertEqual(self.steps(mode), ["Write a.txt yes"])
+            self.assertEqual((self.at(a) / "a.txt").read_text(), f"by-{a}\n")
+            self.assertTrue(git(self.at(a), "branch", "--show-current").startswith(f"{a}/work-"))
+            until(lambda: "changes for request" in git(self.at(a), "log", "-1", "--format=%s"))
+            self.assertIn(str(m["seq"]), git(self.at(a), "log", "-1", "--format=%s"))
+            self.assertNotIn("please", git(self.at(a), "log", "--format=%B %an %ae"), "what was said stays out of the branch")
+            s, d = self.screen("GET", f"/api/work/changes?agent={a}")
+            self.assertEqual([f["path"] for f in d["files"]], ["a.txt"], "and none of Lairiat's own files")
+            self.assertIn(f"+by-{a}", d["patch"])
+        self.assertEqual((self.src / "a.txt").read_text(), "one\n", "the person's own folder is untouched")
+        self.assertEqual(git(self.src, "status", "--short"), "")
+        self.assertEqual(git(self.src, "branch", "--format=%(refname:short)"), "main")
+
+    def test_a_command_waits_for_an_ok_that_covers_it_once(self):
+        self.on("claude", "gemini", "grok")
+        for a, mode in (("claude", "claude"), ("gemini", "agy"), ("grok", "grok")):
+            m = self.give(a, "go\nSTEP Bash echo made> made.txt\nSTEP Bash echo made> second.txt", state="")
+            c = self.shown(a)
+            self.assertEqual(c["command"], "echo made> made.txt", "word for word")
+            time.sleep(0.3)
+            self.assertFalse((self.at(a) / "made.txt").exists())
+            other = self.screen("POST", "/api/work/allow", {"id": c["id"], "command": "echo something else"})
+            self.assertEqual(other[0], 409)
+            self.assertEqual(self.screen("POST", "/api/work/allow", {"id": c["id"], "command": c["command"]})[0], 200)
+            d = until(lambda: next((x for x in self.desk.status(a)["waiting"] if x["id"] != c["id"]), None), 10)
+            self.assertEqual(d["command"], "echo made> second.txt", "the next one is asked about again")
+            self.assertTrue((self.at(a) / "made.txt").exists())
+            self.assertEqual(self.screen("POST", "/api/work/allow", {"id": c["id"], "command": c["command"]})[0], 409, "an OK can't be used twice")
+            self.screen("POST", "/api/work/refuse", {"id": d["id"]})
+            until(lambda: self.st._ask(m["seq"], a)["state"] == "done", 15)
+            self.assertFalse((self.at(a) / "second.txt").exists())
+            self.assertEqual([x["what"] for x in self.desk.history(a)][:2], ["not allowed", "allowed"])
+
+    def test_what_is_refused_without_asking(self):
+        self.on("claude", "gemini", "grok")
+        out = Path(self.tmp.name).resolve() / "outside.txt"
+        for a, mode in (("claude", "claude"), ("gemini", "agy"), ("grok", "grok")):
+            for i, step in enumerate([f"Write {out} x", "Write ../up.txt x", "Write .git/config x", "Write .claude/settings.json x", f"Read {self.src / 'a.txt'}", "Read ~/x",
+                                      "Bash git push origin HEAD:main", "Bash gh pr merge 3", "Bash git push --force", "Bash echo a\u202eb"]):
+                self.give(a, "go\nSTEP " + step)
+                self.assertTrue(self.steps(mode)[-1].endswith(" no"), (a, step))
+                self.assertEqual(self.desk.waiting, {})
+        self.assertFalse(out.exists())
+        self.assertEqual(len([x for x in self.desk.history("grok") if x["what"] == "refused"]), 10)
+
+    def test_a_program_that_doesnt_ask_is_stopped(self):
+        self.on("grok", "gemini")
+        m = self.give("grok", "go\nRUDE STEP Bash echo x", "stuck")
+        self.assertIn("without asking Lairiat", self.st._ask(m["seq"], "grok")["note"])
+        m = self.give("gemini", "go\nRUDE STEP Write a.txt x", "stuck")
+        self.assertIn("without asking Lairiat", self.st._ask(m["seq"], "gemini")["note"])
+        self.assertEqual(self.desk.history("grok")[0]["what"], "stopped")
+
+    def test_only_the_person_starts_work_or_answers(self):
+        self.on("claude")
+        with self.assertRaises(HubError):
+            self.grok.send(["claude"], "do it\nSTEP Write a.txt taken", kind="ask", work=True)
+        m = self.grok.send(["claude"], "do it\nSTEP Write a.txt taken", kind="ask")
+        until(lambda: self.st._ask(m["seq"], "claude")["state"] in ("done", "stuck"), 15)
+        self.assertEqual(self.st._ask(m["seq"], "claude")["work"], "")
+        self.assertEqual((self.at("claude") / "a.txt").read_text(), "one\n")
+        r = self.st.post("grok", ["claude"], "x", kind="ask", work={"claude"})
+        self.assertEqual(self.st._ask(r["seq"], "claude")["work"], "", "not even by a slip inside the hub")
+        self.give("claude", "go\nSTEP Bash echo x", state="")
+        c = self.shown("claude")
+        for who in (self.claude, self.grok):
+            for call in (("allow", {"id": c["id"], "command": c["command"]}), ("on", {"agent": "grok", "path": str(self.src)}), ("stop", {"agent": "claude"}), ("push", {"agent": "claude"})):
+                with self.assertRaises(HubError) as e:
+                    who.call("POST", "/api/work/" + call[0], body=call[1])
+                self.assertEqual(e.exception.status, 403)
+            with self.assertRaises(HubError):
+                who.call("GET", "/api/work/changes", {"agent": "claude"})
+            self.assertNotIn("work", who.call("GET", "/api/bootstrap"))
+        self.assertFalse(self.desk.on("grok"))
+        self.screen("POST", "/api/work/refuse", {"id": c["id"]})
+
+    def test_it_is_off_until_switched_on_and_chat_stays_chat(self):
+        self.assertFalse(any(w["on"] for w in self.desk.everyone().values()))
+        m = self.give("claude", "hi", work=True)
+        self.assertEqual(self.st._ask(m["seq"], "claude")["work"], "")
+        self.on("claude")
+        m = self.give("claude", "hi", work=False)
+        self.assertEqual(self.st._ask(m["seq"], "claude")["taker"], "live")
+        m = self.give("claude", "hi")
+        self.assertEqual(self.st._ask(m["seq"], "claude")["taker"], "work")
+        p = json.loads((self.cfg.data / "prompts-claude").read_text(encoding="utf-8").splitlines()[-1])
+        self.assertIn("Only they can give you work", p)
+        self.assertIn(str(self.at("claude")), p)
+
+    def test_stop_ends_it_at_once(self):
+        self.on("claude")
+        m = self.give("claude", "go\nSTEP Bash echo made> made.txt", state="")
+        self.shown("claude")
+        p = self.desk.lines["claude"].prog.p
+        began = time.monotonic()
+        self.assertEqual(self.screen("POST", "/api/work/stop", {"agent": "claude"})[0], 200)
+        until(lambda: p.poll() is not None, 3)
+        self.assertLess(time.monotonic() - began, 3)
+        self.assertEqual(self.st._ask(m["seq"], "claude")["state"], "dropped")
+        self.assertEqual(self.desk.waiting, {})
+        self.assertFalse(self.desk.on("claude"))
+        time.sleep(0.5)
+        self.assertFalse((self.at("claude") / "made.txt").exists())
+        self.on("claude")
+        time.sleep(0.6)
+        self.assertEqual(self.st._ask(m["seq"], "claude")["state"], "dropped", "it doesn't come back by itself")
+
+    def test_chat_goes_on_while_it_works_and_hears_of_it_after(self):
+        self.on("claude")
+        m = self.give("claude", "go\nSTEP Bash echo x", state="")
+        c = self.shown("claude")
+        self.give("claude", "how is it going?", work=False)
+        self.screen("POST", "/api/work/allow", {"id": c["id"], "command": c["command"]})
+        until(lambda: self.st._ask(m["seq"], "claude")["state"] == "done", 15)
+        self.give("claude", "and now?", work=False)
+        p = json.loads((self.cfg.data / "prompts-claude").read_text(encoding="utf-8").splitlines()[-1])
+        self.assertIn('from="claude"', p)
+
+    def test_a_restart_keeps_the_copy_and_asks_afresh(self):
+        self.on("claude")
+        self.give("claude", "go\nSTEP Write a.txt kept")
+        self.give("claude", "go\nSTEP Bash echo x", state="")
+        old, copy = self.shown("claude"), self.at("claude")
+        self.hub.stop()
+        from lairiat.server import Hub
+        hub = Hub(self.cfg)
+        self.addCleanup(hub.stop)
+        self.port = hub.start(0)
+        self.assertTrue(hub.work.on("claude"))
+        self.assertEqual(Path(hub.work.about("claude")["copy"]), copy)
+        time.sleep(1)
+        self.assertEqual(hub.work.waiting, {}, "old work waits for the person to say it's still wanted")
+        with self.assertRaises(Refused):
+            hub.work.decide(old["id"], True, old["command"])
+        self.assertEqual((copy / "a.txt").read_text(), "kept\n")
+
+
+class Copies(WorkBase):
+    def test_only_what_is_committed_is_copied(self):
+        git(self.src, "checkout", "-q", "-b", "private")
+        (self.src / "p.txt").write_text("x")
+        git(self.src, "add", "-A")
+        git(self.src, "commit", "-q", "-m", "private work")
+        git(self.src, "checkout", "-q", "main")
+        (self.src / "a.txt").write_text("not committed\n")
+        (self.src / "notes.txt").write_text("loose\n")
+        self.on("claude")
+        c = self.at("claude")
+        self.assertEqual((c / "a.txt").read_text(), "one\n")
+        self.assertFalse((c / "notes.txt").exists())
+        self.assertNotIn("private", git(c, "log", "--all", "--format=%s"))
+        self.assertEqual(git(c, "remote"), "", "it isn't tied to the person's folder")
+
+    def test_what_gets_no_copy(self):
+        host = "https://api.schwab" + "api.com/v1"
+        for name, files, remote, why in (
+                ("desk", {"Controllers/SchwabClient.cs": "x"}, "", "trading"), ("tools", {"a.py": f'URL = "{host}"'}, "", "trading"), ("TastyTrade-bot", {"a": "x"}, "", "trading"),
+                ("plain", {"a": "x"}, "https://github.com/someone/ibkr-tools.git", "trading"), ("keys", {".env": "A=1"}, "", "sign-in"), ("tok", {"x/token.json": "{}"}, "", "sign-in"),
+                ("url", {"a": "x"}, "https://me:" + "pw@github.com/a/b.git", "sign-in"), ("mine", {"a": "x"}, "", "off limits")):
+            at = self.make(name, files, remote)
+            self.cfg.values["work_never"] = ["/mine", "\\mine"]
+            s, d = self.screen("POST", "/api/work/on", {"agent": "claude", "path": str(at)})
+            self.assertIn(why, str(d), name)
+            self.assertIn(s, (403,), name)
+        loose = self.make("loose", {"a": "x"})
+        (loose / "schwab_tokens.json").write_text("{}")
+        self.assertIn("trading", str(self.screen("POST", "/api/work/on", {"agent": "claude", "path": str(loose)})[1]), "files that Git leaves out count")
+        for bad in ("", "relative/x", str(self.src / "docs"), str(self.cfg.data), str(Path(self.tmp.name) / "nope")):
+            if bad:
+                self.assertGreaterEqual(self.screen("POST", "/api/work/on", {"agent": "claude", "path": bad})[0], 400, bad)
+        self.assertFalse(self.desk.on("claude"))
+        self.assertFalse((self.cfg.data / "code").exists())
+
+    @unittest.skipUnless((ROOT.parent / ".git").exists(), "not started from Git")
+    def test_lairiats_own_code_gets_one(self):
+        self.assertEqual(Path(work.project(work.own_code(), self.cfg.data)[0]), ROOT.parent.resolve())
+
+    def test_a_link_out_of_the_copy_is_outside(self):
+        try:
+            os.symlink(self.src, self.src.parent / "way")
+        except OSError:
+            self.skipTest("links aren't allowed on this account")
+        copy = self.make("c", {"a.txt": "x"})
+        os.symlink(self.src, copy / "out")
+        self.assertEqual(work.judge(copy, "Read", {"file_path": "out/a.txt"})[0], "no")
+        self.assertEqual(work.judge(copy, "Write", {"file_path": "out/new.txt"})[0], "no")
+        self.assertEqual(work.judge(copy, "Read", {"file_path": "a.txt"})[0], "yes")
+
+    def test_judging_steps(self):
+        j = lambda t, **g: work.judge(self.src, t, g, ["payroll"])[0]
+        for t, g in (("Read", {"file_path": str(self.src / "a.txt")}), ("Grep", {"pattern": "../x", "path": "docs"}), ("Glob", {"pattern": "**/*.md"}), ("Grep", {"pattern": "x"}),
+                     ("mcp__lairiat__hub_ask", {"to": "grok"}), ("use_tool", {"tool_name": "lairiat__hub_memory"}), ("Edit", {"file_path": "docs/new.md"}), ("ListDir", {"target_directory": "."})):
+            self.assertEqual(j(t, **g), "yes", (t, g))
+        for t, g in (("Glob", {"pattern": "/etc/*"}), ("Glob", {"pattern": "../*"}), ("Grep", {"pattern": "x", "glob": "../*"}), ("Write", {}), ("Edit", {"file_path": ""}), ("WebFetch", {"url": "https://example.com"}),
+                     ("Monitor", {"command": "x"}), ("use_tool", {"tool_name": "other__hub_memory"}), ("mcp__other__hub_ask", {}), ("Bash", {"command": "x", "run_in_background": True}), ("Bash", {"command": " "}),
+                     ("Bash", {"command": "type C:\\work\\Payroll\\x"}), ("Write", {"file_path": "a.txt:hidden"}), ("Write", {"file_path": "docs/.git/x"}), ("", {})):
+            self.assertEqual(j(t, **g), "no", (t, g))
+        for c in ("git push origin main", "git push origin HEAD:refs/heads/main", "git push -f", "git -C x push --force-with-lease", "gh pr merge 2 --squash", "git push origin +x:y"):
+            self.assertEqual(j("Bash", command=c), "no", c)
+        for c in ("git push origin claude/work-1", "git push origin claude/main-menu", "python -m unittest", "git status"):
+            self.assertEqual(j("Bash", command=c), "ask", c)
+
+
+class Pushing(WorkBase):
+    def setUp(self):
+        super().setUp()
+        self.far = self.src.parent / "far.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(self.far)], check=True)
+
+    def ready(self, step):
+        self.on("claude")
+        self.desk._save("claude", remote=str(self.far))
+        self.give("claude", "go\nSTEP " + step)
+        until(lambda: not self.desk.lines["claude"].ask)
+        return self.screen("GET", "/api/work/changes?agent=claude")[1]
+
+    def test_the_version_that_was_shown_goes_to_its_own_branch(self):
+        d = self.ready("Write a.txt better")
+        self.assertEqual(self.screen("POST", "/api/work/push", {"agent": "claude", "head": "0" * 40})[0], 409)
+        self.assertEqual(git(self.far, "branch"), "")
+        s, r = self.screen("POST", "/api/work/push", {"agent": "claude", "head": d["head"]})
+        self.assertEqual(s, 200, r)
+        self.assertEqual(git(self.far, "branch", "--format=%(refname:short)"), d["branch"])
+        self.assertEqual(git(self.far, "rev-parse", d["branch"]), d["head"])
+        self.assertEqual(self.screen("GET", "/api/work/changes?agent=claude")[1]["pushed"], d["head"])
+
+    def test_a_key_is_never_pushed(self):
+        d = self.ready("Write a.txt key=" + "ghp_" + "a1" * 20)
+        s, r = self.screen("POST", "/api/work/push", {"agent": "claude", "head": d["head"]})
+        self.assertEqual(s, 409)
+        self.assertIn("a key", r["error"])
+        self.give("claude", "go\nSTEP Write a.txt clean")
+        until(lambda: not self.desk.lines["claude"].ask)
+        d = self.screen("GET", "/api/work/changes?agent=claude")[1]
+        self.assertEqual(self.screen("POST", "/api/work/push", {"agent": "claude", "head": d["head"]})[0], 409, "it's still in the branch's history")
+        self.assertEqual(git(self.far, "branch"), "")
+        s, r = self.screen("POST", "/api/work/on", {"agent": "claude", "path": str(self.src), "fresh": True})
+        self.assertEqual(s, 200, r)
+        self.assertEqual((self.at("claude") / "a.txt").read_text(), "one\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -247,7 +247,7 @@ def place():
 
 def main(agent, channel):
     if os.environ.get("LAIRIAT_LIVE"):
-        return Shim(Client(agent, who={"X-Lairiat-Live": 1}), live=True).run()
+        return Shim(Client(agent, who={"X-Lairiat-Live": os.environ["LAIRIAT_LIVE"]}), live=True).run()
     where, name = place()
     Shim(Client(agent, who={"X-Lairiat-Session": uuid.uuid4().hex, "X-Lairiat-Name": name or "main", "X-Lairiat-Where": where,
                             "X-Lairiat-Parent": os.getppid()}), channel).run()

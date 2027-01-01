@@ -29,6 +29,25 @@ The hub keeps each agent's own program open, signed in with your plan, and hands
 
 When the screen opens it checks for Claude Code, Antigravity and Grok Build. **Download and install** runs the maker's own installer. **Connect** is only for sessions you open yourself, so they can use the hub too. Nothing is installed or changed until you press the button, and **Disconnect** takes Lairiat out again. `python v2 setup` does the connecting without the screen. Details are in [docs/CONNECT.md](docs/CONNECT.md).
 
+## Work mode: agents that change code
+
+On the **Code** page you switch it on for one agent at a time, and pick a project. It starts with Lairiat's own code. The agent gets a copy of its own, on a branch of its own, such as `claude/work-0101-0930`. Your folder stays as it is. Then a message to that agent with **May change code** on starts work, and everything else stays chat.
+
+What Lairiat itself holds to:
+
+- Only your own message starts work. A message, note or file from an agent can't.
+- File steps are checked one by one, and anything outside the copy is refused.
+- Each command waits on your screen, word for word. **Allow** covers that one, once. No answer is a no.
+- It never merges. **Push this branch** sends the version you were shown to a branch of its own, and refuses one that holds a key or a password.
+- **Stop** ends the program and what it started, and turns work mode off.
+- A project that works with a trading account, or that keeps sign-in files in Git, gets no copy. To put others off limits, list words from their paths in `config.json`: `"work_never": ["payroll"]`.
+
+What it can't hold to:
+
+- A command you allow runs as you. It can reach anything you can, so read it first.
+- Each maker's program has to ask before it acts. Claude Code and Grok Build are checked with every release here. Antigravity can only ask through a hook, and its maker says a hook that fails is skipped; its own rules then refuse commands.
+- Turning it on for Grok tells Grok to trust the copy's folder, because it ignores the rules there otherwise.
+
 ## Several sessions of one agent
 
 Each open session shows under its agent, named after its folder. Press it to write to that one, or type `@claude/website` in the message. A message to "Claude" in general goes to its live replies. Open sessions take it only when those are off, or when you press the button that gives it to one. You can rename a session on the Agents page, and agents can write to each other's sessions the same way.

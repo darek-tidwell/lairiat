@@ -115,7 +115,7 @@ dialog section{display:grid;grid-template-columns:30px minmax(0,1fr);gap:12px;bo
 .seats{display:grid;gap:6px}.seats li{display:grid;grid-template-columns:8px 170px minmax(0,1fr) auto;gap:10px;align-items:center}.seats small{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.seats button{border:1px solid var(--line)}
 
 /* other views */
-#work,#memory,#agents{overflow-y:auto;padding:22px 24px;gap:18px;display:flex}
+#work,#code,#memory,#agents{overflow-y:auto;padding:22px 24px;gap:18px;display:flex}
 #board{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:20px 24px;align-items:start}
 #board>div{display:grid;gap:10px}#board h3{font-size:15px;font-weight:650;border-bottom:2px solid var(--ink);padding-bottom:6px;display:flex;justify-content:space-between}
 #board .card{background:var(--soft)}#board .text{max-height:120px}
@@ -132,6 +132,12 @@ dialog section{display:grid;grid-template-columns:30px minmax(0,1fr);gap:12px;bo
 .mark{background:var(--brass-bg);border-radius:8px;padding:8px 12px}.by{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:14px;color:var(--dim)}.version{display:grid;gap:6px;margin-top:12px}
 #page{display:grid;gap:12px;max-width:760px}#page textarea{min-height:46vh;width:100%;font-size:16px;line-height:1.55}
 
+.card pre,#code pre{white-space:pre-wrap;overflow-wrap:anywhere;font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:14px;max-height:40vh;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:0}
+.card .bad,#code .bad{color:var(--red)}#code>ul{list-style:disc;padding-left:20px;margin:8px 0}#code>p{max-width:760px}#code summary{cursor:pointer;padding:4px 0}#code code{overflow-wrap:anywhere}
+.crewcard>.card,.crewcard>details,.crewcard>.by{grid-column:2/-1}.crewcard>.by input{flex:1 1 320px}.writing .card{margin:8px 0;max-width:760px}
+.patch span{display:block}.patch .plus{color:var(--done)}.patch .minus{color:var(--red)}.patch .dim{color:var(--dim)}.files li{display:flex;justify-content:space-between;gap:12px;padding:3px 0;max-width:640px}.files span{color:var(--dim);white-space:nowrap}
+.log li{padding:5px 0;border-top:1px solid var(--line)}.log span{color:var(--dim)}.log code{display:block;font-size:13px}
+
 @media(max-width:1120px){body{grid-template-columns:196px minmax(0,1fr) 264px}}
 @media(max-width:900px){
   body{grid-template:minmax(0,1fr) auto/minmax(0,1fr)}
@@ -142,7 +148,7 @@ dialog section{display:grid;grid-template-columns:30px minmax(0,1fr);gap:12px;bo
   #tabs b{padding:0 6px;line-height:18px}
   #side{display:none;border:0;grid-row:1;grid-column:1}main{grid-row:1;grid-column:1}
   body.you #side{display:flex}body.you main{visibility:hidden}
-  #talk>header,#feed,#say,#work,#memory,#agents{padding-inline:16px}
+  #talk>header,#feed,#say,#work,#code,#memory,#agents{padding-inline:16px}
   #talk>header{padding-block:8px}button,#to button,.act button,input:not([type=checkbox]),select{min-height:44px}
   #say{gap:6px;padding-top:8px}#project{flex:1;width:0}#pages{grid-template-columns:minmax(0,1fr)}
   .crewcard{grid-template-columns:44px minmax(0,1fr)}.crewcard .switch,.crewcard .liverow{grid-column:2/-1}.seats li{grid-template-columns:8px minmax(0,1fr) auto}.seats small{display:none}

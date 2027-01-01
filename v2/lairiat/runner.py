@@ -82,7 +82,7 @@ class Runner:
             w = self.wake(name)
             if not w.get("enabled") or not w.get("argv") or name in self.hub.live.lines or name in self.busy or st.presence[name]["waiting"] > 0:
                 continue
-            waiting = [a for a in st.asks(name, seat="") if a["state"] == "waiting"]      # not those for one open session
+            waiting = [a for a in st.asks(name, seat="") if a["state"] == "waiting" and not a["work"]]      # not those for one open session
             due = [a for a in waiting if now - a["created"] >= GRACE_SECONDS * 1000]
             if not due:
                 soon = soon or bool(waiting)

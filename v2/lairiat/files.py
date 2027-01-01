@@ -142,7 +142,7 @@ class FileDoor:
         st = self.hub.store
         top = st.top()
         for a in self.hub.cfg.agents:
-            asks = st.asks(a, seat="")
+            asks = [x for x in st.asks(a, seat="") if not x["work"]]
             head = (f"CAPTURED {utc()}  SEQ {top}  OPEN {len(asks)}\n"
                     f"STALE-RULE if ../HEARTBEAT.json is over 45 seconds old, the hub is down and this file is history.\n"
                     f"REPLY write ../../in/{a}/<any-name>.md : first line `reply_to: <request number>`, a blank line, then your answer. "

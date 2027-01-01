@@ -2,7 +2,7 @@ name: Lairiat 2 installers
 # Runs each maker's real installer through the hub, on a throwaway Windows account, connects what it installed, and times it.
 on:
   push:
-    paths: ["v2/lairiat/install.py", "v2/lairiat/live.py", "v2/tests/real_*.py", "v2/tests/mock_model.py", ".github/workflows/v2-installers.yml"]
+    paths: ["v2/lairiat/install.py", "v2/lairiat/live.py", "v2/lairiat/work.py", "v2/tests/real_*.py", "v2/tests/mock_model.py", ".github/workflows/v2-installers.yml"]
 permissions:
   contents: read
 jobs:
@@ -34,7 +34,10 @@ jobs:
           python tests/real_speed.py ${{ matrix.agent }}
       - name: What a live agent may do
         if: matrix.agent != 'gemini'
-        run: python tests/real_tools.py ${{ matrix.agent }}
+        run: |
+          python tests/real_tools.py ${{ matrix.agent }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests/real_work.py ${{ matrix.agent }}
       # The exact version on the computer where Claude sat silent, so a change in the newest one can't hide the trouble.
       - name: The same with Claude Code 2.1.346
         if: matrix.agent == 'claude'
@@ -44,5 +47,7 @@ jobs:
           $env:PATH = "$($exe.DirectoryName);$env:PATH"
           claude --version
           python tests/real_tools.py claude
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests/real_work.py claude
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tests/real_speed.py claude

@@ -81,7 +81,7 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
-        for table, col in (("messages", "seat"), ("messages", "seats"), ("messages", "took"), ("asks", "seat"), ("asks", "taker"), ("messages", "audience")):      # added after the first draft
+        for table, col in (("messages", "seat"), ("messages", "seats"), ("messages", "took"), ("asks", "seat"), ("asks", "taker"), ("messages", "audience"), ("asks", "work")):      # added after the first draft
             if col not in {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
         self.fill_audience()
@@ -181,9 +181,10 @@ class Store:
 
     # ---- talking --------------------------------------------------------------------------------------
     def post(self, sender, to, body, kind="message", project="", reply_to=None, options=None, door="", client_id=None,
-             closes=True, seat="", took=None):
+             closes=True, seat="", took=None, work=()):
         """Append one message. An `ask` opens a tracked request for each target. A reply from the agent that was
-        asked closes that agent's request, unless it says it is only a progress note (closes=False)."""
+        asked closes that agent's request, unless it says it is only a progress note (closes=False). `work` names the agents
+        that may change code for it, which only the person's own request can do."""
         body = (body or "").strip()
         if not body:
             raise Refused("The message is empty.")
@@ -247,7 +248,8 @@ class Store:
             changed = []
             if kind == "ask":
                 for t in targets:
-                    self.db.execute("INSERT INTO asks(seq,agent,state,created,seat) VALUES(?,?,'waiting',?,?)", (seq, t, at, seats.get(t, "")))
+                    self.db.execute("INSERT INTO asks(seq,agent,state,created,seat,work) VALUES(?,?,'waiting',?,?,?)",
+                                    (seq, t, at, seats.get(t, ""), "1" if sender == OPERATOR and t in work and t not in seats else ""))
                     changed.append(self._ask(seq, t))
             # A session adding to its own question isn't an answer, even when the question was for another session like it.
             if parent is not None and closes and (parent["sender"], parent["seat"]) != (sender, seat):
@@ -376,7 +378,7 @@ class Store:
             if self.closed:
                 return 0
             late = [dict(r) for r in self.db.execute(
-                "SELECT * FROM asks WHERE state IN ('seen','working') AND agent<>? AND lease_until<?", (OPERATOR, now_ms()))]
+                "SELECT * FROM asks WHERE state IN ('seen','working') AND agent<>? AND taker<>'work' AND lease_until<?", (OPERATOR, now_ms()))]
             for agent, seats in self.seats.items():
                 old = [i for i, s in seats.items() if not s["waiting"] and s["last"] < now_ms() - GONE_MS]
                 for i in old:
@@ -409,7 +411,7 @@ class Store:
                     if s:
                         seat = s["name"]                 # it may be renamed while it waits
                     rows = self.db.execute(
-                        f"SELECT seq FROM asks WHERE agent=? AND state IN ({marks}) AND (seat=? OR (seat='' AND ?)) ORDER BY seq LIMIT 20",
+                        f"SELECT seq FROM asks WHERE agent=? AND state IN ({marks}) AND work='' AND (seat=? OR (seat='' AND ?)) ORDER BY seq LIMIT 20",
                         (agent, *states, seat or "-", agent not in self.taken)).fetchall()
                     if rows:
                         for r in rows:
@@ -514,11 +516,12 @@ class Store:
         return [m for m in rows if (m["sender"], m["seat"]) != (agent, seat)]
 
     # ---- small state ----------------------------------------------------------------------------------
-    def setting(self, k, v=None):
+    def setting(self, k, v=None, tell=True):
         with self.cond:
             if v is not None:
                 self.db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (k, json.dumps(v)))
-                self._emit("setting", {"k": k, "v": v})
+                if tell:
+                    self._emit("setting", {"k": k, "v": v})
                 return v
             r = self.db.execute("SELECT v FROM settings WHERE k=?", (k,)).fetchone()
         return json.loads(r["v"]) if r else None
@@ -564,7 +567,7 @@ class Store:
             near = [m for a in asks for m in self.messages(thread=a["thread"], before=a["seq"], limit=12, viewer=(agent, seat))]
             over = {m["reply_to"] for m in self.messages(after=min(mine) - 1, before=upto + 1, limit=200) if m["seq"] in mine}
         take, left = {}, len(rows) == 200
-        skip = lambda m: m["seq"] in had or m["seq"] in mine or m["seq"] in later or (not fresh and m["seq"] > ears.floor and m["sender"] == agent and m["seat"] == seat)
+        skip = lambda m: m["seq"] in had or m["seq"] in mine or m["seq"] in later
         # First what a request answers, whole; then the rest of its thread; then the talk around it.
         for m in [*(m for m in near if m["seq"] in over), *reversed(near), *reversed(rows)]:
             if m["seq"] in take or skip(m):

@@ -15,6 +15,7 @@
   <div id="tabs" role="tablist">
     <button role="tab" id="tab-talk" aria-controls="talk" aria-selected="true">Talk</button>
     <button role="tab" id="tab-work" aria-controls="work" aria-selected="false">Requests<b id="n-work" hidden></b></button>
+    <button role="tab" id="tab-code" aria-controls="code" aria-selected="false">Code<b id="n-code" hidden></b></button>
     <button role="tab" id="tab-memory" aria-controls="memory" aria-selected="false">Memory<b id="n-mem" hidden></b></button>
     <button role="tab" id="tab-agents" aria-controls="agents" aria-selected="false">Agents</button>
     <button role="tab" id="tab-you" aria-controls="side" aria-selected="false">For you<b id="n-you" hidden></b></button>
@@ -39,6 +40,7 @@
       <textarea id="text" rows="2" aria-label="Message" placeholder="Ask an agent, or leave a note for all of them. @claude/website picks one session. Shift+Enter starts a new line."></textarea>
       <div id="send">
         <label class="switch"><input type="checkbox" id="need" checked><i></i>Needs an answer</label>
+        <label class="switch" id="may-box" hidden><input type="checkbox" id="may" checked><i></i>May change code</label>
         <input id="project" list="projects" placeholder="Project" aria-label="Project" autocomplete="off"><datalist id="projects"></datalist>
         <button class="go" id="go">Send</button>
       </div>
@@ -46,6 +48,7 @@
     </form>
   </section>
   <section id="work" role="tabpanel" aria-labelledby="tab-work" hidden></section>
+  <section id="code" role="tabpanel" aria-labelledby="tab-code" hidden></section>
   <section id="memory" role="tabpanel" aria-labelledby="tab-memory" hidden></section>
   <section id="agents" role="tabpanel" aria-labelledby="tab-agents" hidden></section>
 </main>

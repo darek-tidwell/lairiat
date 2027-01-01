@@ -2,7 +2,7 @@
 {
 const $ = id => document.getElementById(id);
 const S = {agents: new Map(), msgs: new Map(), asks: new Map(), pages: [], projects: [], me: 'you', label: 'You', view: 'talk',
-  to: new Set(), re: null, only: '', who: '', q: '', found: null, newer: 0, page: null, bridge: '', waiting: [], files: [], where: '', setup: null, writing: new Map(), began: 0, wanted: new Set()};
+  to: new Set(), re: null, only: '', who: '', q: '', found: null, newer: 0, page: null, bridge: '', waiting: [], files: [], where: '', setup: null, writing: new Map(), began: 0, wanted: new Set(), work: new Map(), own: ''};
 const OPEN = ['waiting', 'seen', 'working', 'stuck'];
 
 /* ---- small helpers ---- */
@@ -99,9 +99,13 @@ function holdup(a) {
   const any = () => again(`Let any ${n} answer`), details = () => btn('Copy details', async b => copy((await api('GET', `/api/details?agent=${a.agent}`)).text, b));
   const sessions = () => seatsOf(a.agent).slice(0, 2).map(s => again(`Give it to your open session ${s.name}`, s.name));
   if (a.state === 'stuck') return line ? [again('Try again'), details()] : [again('Try again')];
-  if (a.state === 'working') return line && a.taker && a.taker !== 'live' ? [`Your open ${n} session ${a.taker} took it, and may be waiting for an OK in its own window.`, line.on ? again('Answer it here instead') : null] : null;
-  if (a.created < S.began && ['ready', 'answering', 'starting'].includes(line?.state) && !a.seat && !S.wanted.has(a.seq)) return ['Sent before Lairiat last started, so it’s on hold.', again('Answer it now'), btn('Drop', () => api('POST', `/api/requests/${a.seq}/drop`, {agent: a.agent}))];
+  if (a.state === 'working') return line && a.taker && !['live', 'work'].includes(a.taker) ? [`Your open ${n} session ${a.taker} took it, and may be waiting for an OK in its own window.`, line.on ? again('Answer it here instead') : null] : null;
+  const w = a.work && S.work.get(a.agent);
+  if (w && !w.on) return [`Work mode is off for ${n}.`, btn('See Code', async () => show('code')), btn('Drop', () => api('POST', `/api/requests/${a.seq}/drop`, {agent: a.agent}))];
+  if (a.created < S.began && ['ready', 'answering', 'starting'].includes((w || line)?.state) && !a.seat && !S.wanted.has(a.seq)) return ['Sent before Lairiat last started, so it’s on hold.', again('Answer it now'), btn('Drop', () => api('POST', `/api/requests/${a.seq}/drop`, {agent: a.agent}))];
   if (a.seat) { const s = seatsOf(a.agent).find(s => s.name === a.seat); return s?.live ? null : [s ? `${a.seat} is busy or idle, and looks here when it finishes its turn.` : `No open ${n} session is called ${a.seat}.`, any()]; }
+  if (w) return {starting: [`Opening ${n} in its own copy.`], paused: ['Replies are paused.', btn('Resume', () => api('POST', '/api/settings', {paused: false}))], missing: [`${n}’s program isn’t installed here.`],
+    signin: [`${n} needs you to sign in once.`], failed: [`${n} couldn’t start work: ${w.why}`, again('Try again')]}[w.state] || (w.ask ? [`${n} is on other work first.`] : null);
   if (!line) return x.wake || x.live ? null : [`${n} isn’t listening, and waking it is off.`, btn('See Agents', async () => show('agents'))];
   return {off: () => [`Live replies are off for ${n}, so only an open session can answer.`, btn('Turn on', () => api('POST', '/api/settings', {live: {[a.agent]: true}}))],
     missing: () => S.setup?.agents[a.agent]?.installing ? [`Installing ${n}’s program.`] : [`The “${line.program}” program isn’t installed here, so ${n} can’t answer.`, btn('Set it up', async () => { await loadSetup(); openSetup(); }), ...sessions()],
@@ -126,11 +130,13 @@ function slowly(a, x, last) {
 function drawWriting() {
   const keep = new Set(), stick = nearEnd();
   for (const a of S.asks.values()) {
-    const x = S.agents.get(a.agent); if (!x?.line || a.state !== 'working' || a.taker !== 'live' || S.found) continue;
+    const x = S.agents.get(a.agent), w = a.taker === 'work' && S.work.get(a.agent); if (!x?.line || a.state !== 'working' || !(w || a.taker === 'live') || S.found) continue;
     const m = S.msgs.get(a.seq), k = `w${a.seq}-${a.agent}`, text = S.writing.get(k) || ''; if (!m || !shown(m)) continue;
     keep.add(k); let n = $(k);
     if (!n) $('log').append(n = h('article.msg.writing', {id: k, 'data-day': dayKey(Date.now())}, loop(a.agent, 'busy'), h('div', {}, h('div.who', {}, h('strong', {}, label(a.agent)),
-      h('span', {}, 'answering '), h('time.at', {'data-since': a.claimed}, span(Date.now() - a.claimed))), h('div.text'))));
+      h('span', {}, w ? 'working on code ' : 'answering '), h('time.at', {'data-since': a.claimed}, span(Date.now() - a.claimed))), h('div.text'))));
+    if (w) { const k2 = `${text.length} ${w.doing} ${w.waiting.map(c => c.id)}`;
+      if (n.dataset.n !== k2) { n.dataset.n = k2; n.lastElementChild.lastElementChild.replaceWith(h('div', {}, text ? rich(text) : null, h('p.none', {}, w.doing || 'Thinking'), w.waiting.map(c => okCard(a.agent, c)), h('div.row', {}, press('Stop', () => api('POST', '/api/work/stop', {agent: a.agent}))))); } continue; }
     const shows = text ? String(text.length) : x.line.slow || (Date.now() - a.claimed > 16000 ? 'no sign yet' : 'thinking');
     if (n.dataset.n !== shows) { n.dataset.n = shows; n.lastElementChild.lastElementChild.replaceWith(text ? rich(text) : shows === 'thinking' ? h('p.none', {}, 'Thinking') : slowly(a, x, shows)); }
   }
@@ -225,7 +231,7 @@ function reply(m) {
 function unreply() { S.re = null; $('re').hidden = true; }
 function drawTo() {
   const chip = (key, text, title) => h('button', {type: 'button', 'data-key': key, 'aria-pressed': S.to.has(key), title, onclick: () => { pick(key, !S.to.has(key)); }}, text);
-  $('to').replaceChildren(...[...S.agents.values()].flatMap(a => {
+  drawMay(); $('to').replaceChildren(...[...S.agents.values()].flatMap(a => {
     const open = seatsOf(a.name).map(s => s.name), chosen = [...S.to].find(k => k.startsWith(a.name + '/'))?.split('/')[1];
     const show = open.length > 1 ? open : [];
     if (chosen && !show.includes(chosen)) show.push(chosen);
@@ -239,8 +245,10 @@ function pick(key, on = true) {
   if (on) S.to.add(key);
   for (const b of $('to').children) b.setAttribute('aria-pressed', S.to.has(b.dataset.key));
   if (key.includes('/')) { drawTo(); if (on) [...$('to').children].find(b => b.dataset.key === key)?.focus(); }
-  remember();
+  remember(); drawMay();
 }
+const workers = () => [...S.to].filter(k => S.work.get(k)?.on).map(label);
+function drawMay() { const w = workers(); $('may-box').hidden = !w.length; $('may-box').title = w.length ? `${w.join(' and ')} can change files in a copy of the project, and asks you before each command` : ''; }
 function mention() {          // "@claude/website " in the text picks that session
   const m = $('text').value.slice(0, $('text').selectionStart).match(/(?:^|\s)@([a-z][\w-]*)(?:\/([\w.-]+))?\s$/i); if (!m) return;
   const [n, seat] = [m[1].toLowerCase(), m[2]?.toLowerCase()];
@@ -265,7 +273,7 @@ async function send(e) {
   S.sending = S.sending?.body === body ? S.sending : {body, id: crypto.randomUUID()};      // a retry is the same message, not a second one
   try {
     addMsg(await api('POST', '/api/messages', {to: [...S.to], body, kind: $('need').checked ? 'ask' : 'message', project: $('project').value.trim(),
-      reply_to: S.re, client_id: S.sending.id}));
+      reply_to: S.re, client_id: S.sending.id, work: $('need').checked && $('may').checked && workers().length > 0}));
     if ($('text').value.trim() === body) $('text').value = '';      // what was typed since stays
     S.sending = null; saveDraft(); unreply(); toEnd();
   } catch (err) { oops(err); }
@@ -416,9 +424,9 @@ async function answer(a, text, card) {
 function drawSide() {
   // Don't redraw under someone's typing: an answer half written stays put.
   const typing = $('side').contains(document.activeElement) && document.activeElement.localName === 'textarea' && document.activeElement.value;
-  const me = mine(), them = theirs();
-  for (const [id, n] of [['n-you', me.length], ['n-work', them.length], ['n-mem', S.waiting.length]]) { $(id).textContent = n; $(id).hidden = !n; }
-  document.title = me.length ? `(${me.length}) Lairiat` : 'Lairiat';
+  const me = mine(), them = theirs(), oks = [...S.work].flatMap(([a, w]) => w.waiting.map(c => okCard(a, c)));
+  for (const [id, n] of [['n-you', me.length + oks.length], ['n-code', oks.length], ['n-work', them.length], ['n-mem', S.waiting.length]]) { $(id).textContent = n; $(id).hidden = !n; }
+  document.title = me.length + oks.length ? `(${me.length + oks.length}) Lairiat` : 'Lairiat';
   if (typing) return;
   const cards = me.map(a => {
     const m = srcOf(a), box = h('textarea', {rows: 2, 'aria-label': 'Your answer', placeholder: 'Your answer'});
@@ -432,7 +440,7 @@ function drawSide() {
         h('button', {type: 'button', onclick: () => move(a, 'done')}, 'No answer needed')));
     return card;
   });
-  $('side').replaceChildren(h('h2', {}, 'Needs you'), ...(cards.length ? cards : [h('p.none', {}, 'Nothing is waiting for you.')]),
+  $('side').replaceChildren(h('h2', {}, 'Needs you'), ...oks, ...(cards.length || oks.length ? cards : [h('p.none', {}, 'Nothing is waiting for you.')]),
     h('h2', {}, 'With the agents'), ...(them.length ? them.map(a => h('button.line', {type: 'button', onclick: () => jump(a.seq)},
       h('span', {}, short(srcOf(a).body, 80)), h('em', {}, tick(a.state === 'working' ? a.claimed : a.created)),
       h(`em.${a.state}`, {}, h('b', {}, `${full(a.agent + (a.seat ? `/${a.seat}` : ''))}: ${{waiting: 'waiting', seen: 'handed over', working: 'working', stuck: 'stuck'}[a.state]}`)))) : [h('p.none', {}, 'No open requests.')]));
@@ -453,6 +461,58 @@ async function drawWork() {
   }) : h('p.none', {}, none));
   $('work').replaceChildren(h('h2', {}, 'Requests'), h('div', {id: 'board'}, col('Waiting', them.filter(a => a.state === 'waiting' || a.state === 'seen'), 'Nothing is waiting.'),
     col('Being worked on', them.filter(a => a.state === 'working'), 'Nobody is on anything.'), col('Stuck', them.filter(a => a.state === 'stuck'), 'Nothing is stuck.'), col('Answered', done, 'No answers yet.')));
+}
+
+/* ---- code: work mode ---- */
+// What a person would want to notice in a command before saying yes to it.
+function notice(c) {
+  const t = c.command, out = [];
+  if (/\bgit\b[^\n]*\bpush\b|\bgh\b/i.test(t)) out.push('It sends something to GitHub.');
+  if (/https?:|\b(curl|wget|iwr|irm|invoke-webrequest|(npm|pnpm|yarn|pip|pip3|uv|winget|choco|cargo|dotnet)\s+(i|ci|add|install|restore|publish)\b|npx)\b/i.test(t)) out.push('It uses the internet or installs something.');
+  if (/(^|[\s"'=])([a-z]:[\\/]|[\\/](?!dev\/null)\w|~|\.\.[\\/])|%\w+%|\$(env:|HOME)/i.test(t)) out.push('It names a place outside its own copy.');
+  if (/\b(rm|del|rmdir|rd|remove-item|format|shutdown|taskkill|stop-process|reg|sc|schtasks|git\s+(reset|clean))\b/i.test(t)) out.push('It deletes, stops or resets something.');
+  return out;
+}
+function okCard(agent, c) {
+  const w = S.work.get(agent), say = yes => api('POST', `/api/work/${yes ? 'allow' : 'refuse'}`, {id: c.id, command: c.command});
+  return h('article.card.ask', {}, h('p.who', {}, h('strong', {}, `${label(agent)} wants to run a command`), h('span.at', {}, tick(c.at))), h('pre', {}, reveal(c.command)),
+    c.about ? h('p', {}, `It says: ${reveal(c.about)}`) : null, notice(c).map(t => h('p.bad', {}, t)),
+    h('p.none', {}, `It starts in ${label(agent)}’s copy of ${w?.name || 'the project'} and runs as you. Your OK covers this command once.`),
+    h('div.row', {}, press('Allow', () => say(true), true), press('Don’t allow', () => say(false))));
+}
+const twice = (text, sure, fn) => press(text, async b => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = sure; return; } await fn(b); });
+const site = u => u.replace(/^https?:\/\/|^git@|^ssh:\/\/(git@)?|\.git$/g, '').replace(':', '/');
+async function changesOf(a) {
+  const d = await api('GET', `/api/work/changes?agent=${a}`), n = d.files.length, files = `${n} file${n === 1 ? '' : 's'}`;
+  if (!n) return [h('p.none', {}, 'Nothing has changed yet.')];
+  const patch = h('pre.patch', {}, d.patch.split('\n').map(l => h('span', {class: /^(\+\+\+|---|diff |index )/.test(l) ? 'dim' : l[0] === '+' ? 'plus' : l[0] === '-' ? 'minus' : l.startsWith('@@') ? 'dim' : null}, `${reveal(l)}\n`)));
+  const robots = d.files.filter(f => /^\.github\//.test(f.path));
+  return [h('ul.files', {}, d.files.map(f => h('li', {}, h('code', {}, f.path), h('span', {}, f.plus === '-' ? 'not text' : `+${f.plus} −${f.minus}`)))), patch, d.cut ? h('p.bad', {}, 'There is more than fits here. Open the folder to see all of it.') : null,
+    d.working ? h('p.none', {}, 'It’s still working, so this can change.') : d.pushed === d.head ? h('p', {}, `This version is on GitHub, as the branch ${d.branch}. Merging it is yours to do there.`)
+      : d.remote ? h('div', {}, robots.length ? h('p.bad', {}, 'It changes files that GitHub itself runs, so read those with care.') : null, h('p.none', {}, `Pushing puts these ${files} on ${site(d.remote)}, as the branch ${d.branch}. If that project is public, anyone can read them.`),
+        h('div.row', {}, twice('Push this branch', `Press again to push ${files}`, async () => { await api('POST', '/api/work/push', {agent: a, head: d.head}); drawCode(); })))
+        : h('p.none', {}, 'This project isn’t connected to GitHub, so there’s nowhere to push it.')];
+}
+function drawCode() {
+  const cards = [...S.work].map(([a, w]) => {
+    const say = h('p.bad', {role: 'alert'}), n = label(a), box = h('input', {type: 'checkbox', disabled: w.busy}); box.checked = w.on;
+    const where = h('input', {value: w.source || S.own, 'aria-label': `Project folder for ${n}`, placeholder: 'The whole path of a project’s folder'});
+    const on = async (path, fresh) => { say.textContent = ''; try { await api('POST', '/api/work/on', {agent: a, path, fresh}); } catch (e) { say.textContent = e.message; box.checked = S.work.get(a).on; } };
+    box.addEventListener('change', () => box.checked ? on(where.value.trim(), false) : api('POST', '/api/work/stop', {agent: a}).catch(e => { say.textContent = e.message; }));
+    const state = w.busy ? 'Making its copy' : !w.on ? 'Off' : w.ask ? w.doing || 'Working' : {starting: 'Opening', signin: 'Needs you to sign in', failed: `Couldn’t start: ${w.why}`, missing: 'Its program isn’t installed here', paused: 'Paused'}[w.state] || 'Ready';
+    return h('div.crewcard', {'data-agent': a}, loop(a, w.ask ? 'busy' : w.on ? 'live' : ''), h('div', {}, h('h3', {}, n), h('p', {}, state),
+      w.on ? h('p', {}, 'Works on ', h('code', {}, w.branch), ` of ${w.name}, in `, h('code', {}, w.copy)) : null),
+      h('label.switch', {}, box, h('i'), 'Work mode'), say,
+      w.on ? null : h('label.by', {}, 'Project', where),
+      w.ask ? h('div.row', {}, press('Stop now', () => api('POST', '/api/work/stop', {agent: a}))) : null,
+      w.waiting.map(c => okCard(a, c)),
+      w.copy ? unfold('What it changed', () => changesOf(a)) : null,
+      w.copy ? unfold('What it asked and did', async () => { const d = (await api('GET', `/api/work/log?agent=${a}`)).log; return [h('ul.log', {}, d.map(x => h('li', {}, h('b', {}, `${x.what[0].toUpperCase()}${x.what.slice(1)} `), h('span', {}, clock(x.at)), x.text ? h('code', {}, reveal(short(x.text, 400))) : null)))]; }) : null,
+      w.on && !w.ask && !w.busy ? h('div.row', {}, twice('Start a fresh copy', 'Press again for a new copy', () => on(w.source, true))) : null);
+  });
+  $('code').replaceChildren(h('h2', {}, 'Code'), h('p', {}, 'In work mode an agent changes files in a copy of its own, on its own branch. Your folder stays as it is.'),
+    h('ul', {}, ['Only a message from you starts work. Another agent’s message can’t.', 'You see each command before it runs, and your OK covers it once.', 'You push and merge. Lairiat does neither by itself.', 'Turning it off, or Stop, ends the work at once.'].map(t => h('li', {}, t))),
+    h('p.none', {}, 'A command you allow runs as you, so it can reach anything you can. The copy holds only what is committed, so edits you haven’t committed aren’t in it. For Grok, turning this on also tells its program to trust the copy’s folder.'), ...cards);
 }
 
 /* ---- memory: shared notes, the shared folder, and what waits for the person ---- */
@@ -542,9 +602,9 @@ function drawMemory() {
 function show(v) {
   document.body.classList.toggle('you', v === 'side'); S.view = v;
   for (const b of $('tabs').children) b.setAttribute('aria-selected', b.getAttribute('aria-controls') === v);
-  if (v !== 'side') for (const s of ['talk', 'work', 'memory', 'agents']) $(s).hidden = s !== v;
+  if (v !== 'side') for (const s of ['talk', 'work', 'code', 'memory', 'agents']) $(s).hidden = s !== v;
   if (v === 'talk' && S.newer) toEnd();
-  ({work: drawWork, memory: () => { drawMemory(); loadFiles().then(() => S.view === 'memory' && !S.edit && drawMemory()); }, agents: drawAgents}[v] || (() => {}))();
+  ({work: drawWork, code: drawCode, memory: () => { drawMemory(); loadFiles().then(() => S.view === 'memory' && !S.edit && drawMemory()); }, agents: drawAgents}[v] || (() => {}))();
 }
 let later = 0;
 function settle() {      // several events in one instant cost one redraw
@@ -564,6 +624,11 @@ const HEAR = {
   agent: a => { const x = S.agents.get(a.name); if (!x) return; const now = () => condition(x) + x.found + JSON.stringify([(x.seats || []).map(s => [s.name, s.live]), x.line]), was = now(); Object.assign(x, a); if (now() === was && !a.last_run) return; settle();
     for (const q of S.asks.values()) if (q.agent === a.name && q.state === 'waiting') redrawMsg(q.seq); drawWriting(); },
   typing: t => { S.writing.set(`w${t.seq}-${t.agent}`, t.text); drawWriting(); },
+  work: t => { const was = S.work.get(t.name); S.work.set(t.name, t.work);
+    for (const c of t.work.waiting) if (!was?.waiting.some(x => x.id === c.id)) nudgeOk(t.name, c);
+    drawWriting(); drawMay(); settle(); for (const q of S.asks.values()) if (q.agent === t.name && q.work && q.state === 'waiting') redrawMsg(q.seq);
+    const k = JSON.stringify({...t.work, doing: 0}), still = was && JSON.stringify({...was, doing: 0}) === k, line = S.view === 'code' && document.querySelector(`#code [data-agent="${t.name}"] h3+p`);
+    if (S.view === 'code') { if (still && line && t.work.ask) line.textContent = t.work.doing || 'Working'; else if (!$('code').contains(document.activeElement?.matches('input:not([type=checkbox])') ? document.activeElement : null)) drawCode(); } },
   setup: async () => { await loadSetup(); drawSetup(); settle(); },
   memory: loadMemory, files: loadMemory,
   setting: s => { if (s.k === 'paused') { S.paused = $('pause').checked = s.v; settle(); for (const q of S.asks.values()) if (q.state === 'waiting') redrawMsg(q.seq); } },
@@ -574,12 +639,18 @@ function nudge(a) {
     const n = new Notification(`${label(srcOf(a).sender)} needs you`, {body: short(srcOf(a).body, 140), tag: `ask${a.seq}`}); n.onclick = () => { window.focus(); show('talk'); };
   }
 }
+function nudgeOk(a, c) {
+  if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+    const n = new Notification(`${label(a)} wants to run a command`, {body: short(c.command, 140), tag: `ok${c.id}`}); n.onclick = () => { window.focus(); show('code'); };
+  }
+}
 let es;
 async function start() {
   let d;
   try { d = await api('GET', '/api/bootstrap'); } catch (e) { link(e.message, true); return void setTimeout(start, 2000); }
   S.agents = new Map(d.agents.map(a => [a.name, a])); S.msgs = new Map(d.messages.map(m => [m.seq, m]));
   S.asks = new Map(d.requests.map(a => [`${a.seq}:${a.agent}`, a])); S.pages = d.memory; S.waiting = d.waiting; S.me = d.me; S.label = d.operator_label; S.paused = $('pause').checked = d.paused; S.bridge = d.bridge;
+  S.work = new Map(Object.entries(d.work || {})); S.own = d.own_code || '';
   S.began = d.began; S.wanted = new Set(d.wanted); S.writing = new Map((d.writing || []).map(t => [`w${t.seq}-${t.agent}`, t.text]));
   S.projects = [...new Set([...d.projects, ...d.messages.map(m => m.project)].filter(Boolean))];
   if (!S.ready) {

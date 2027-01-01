@@ -439,6 +439,7 @@ KINDS = {"claude": Claude, "agy": Antigravity, "grok": Grok}
 
 class Line:
     """Keeps one agent's program open and takes its requests one at a time. `state` is always one the screen can explain."""
+    by = "live"
 
     def __init__(self, hub, agent):
         self.hub, self.agent = hub, agent
@@ -565,7 +566,7 @@ class Line:
     def waiting(self):
         """What to answer now. A message from before the hub started waits for the person to say it's still wanted."""
         live = self.hub.live
-        return [a for a in self.hub.store.asks(self.agent, seat="") if a["state"] == "waiting" and (a["created"] >= live.began or a["seq"] in live.wanted)]
+        return [a for a in self.hub.store.asks(self.agent, seat="") if a["state"] == "waiting" and not a["work"] and (a["created"] >= live.began or a["seq"] in live.wanted)]
 
     def run(self, stop):
         st, self.stopping = self.hub.store, stop
@@ -667,7 +668,7 @@ class Line:
     def answer(self, a):
         st, seq, prog = self.hub.store, a["seq"], self.prog
         try:
-            st.move(seq, self.agent, "working", "", ("waiting", "seen"), by="live")
+            st.move(seq, self.agent, "working", "", ("waiting", "seen"), by=self.by)
         except Refused:
             return                                        # an open session was quicker, or it was dropped
         self.ask = seq
@@ -705,7 +706,7 @@ class Line:
             prog.turns += 1
             took = {"wait": t["wait"], "first": t["first"] if t["first"] is not None else since(), "total": since()}
             if going():
-                st.post(self.agent, [], reply, kind="result", reply_to=seq, door="live", took=took)
+                self.ears.had.add(st.post(self.agent, [], reply, kind="result", reply_to=seq, door=self.by, took=took)["seq"])
             ok = True
         except Stopped:
             if not st.closed:
@@ -779,8 +780,10 @@ class Lines:
         line = self.lines.get(agent)
         if line and not seat:
             self.wanted.add(seq)
-            line.tries.pop(seq, None)
-            line.retry()
+            for one in (line, self.hub.work.lines.get(agent)):
+                if one:
+                    one.tries.pop(seq, None)
+                    one.retry()
         return a
 
     def set(self, agent, **changes):

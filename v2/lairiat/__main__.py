@@ -22,7 +22,10 @@ def serve(a):
         import urllib.request
         try:
             with urllib.request.urlopen(url + "/api/health", timeout=2) as r:
-                if json.load(r).get("app") == "lairiat":
+                there = json.load(r)
+                if there.get("app") == "lairiat":
+                    if there.get("version") != __version__:
+                        fail(f"Another version of Lairiat ({there.get('version')}) is still running. Close its window, then start this one again.")
                     print(f"Lairiat is already running at {url}")
                     if a.open:
                         webbrowser.open(url)
@@ -85,6 +88,8 @@ def main():
     s = sub.add_parser("hook", help="Claude Code hook")
     s.add_argument("moment", choices=("start", "stop"))
     s.add_argument("--agent", default="claude")
+    s = sub.add_parser("gate", help="Antigravity hook: asks the hub before each step in work mode")
+    s.add_argument("--agent", required=True)
     s = sub.add_parser("key", help="show the path of an agent's or webhook's key file")
     s.add_argument("name")
     s = sub.add_parser("import", help="copy an old Agent_comms.md into the log (stop the hub first)")
@@ -111,6 +116,9 @@ def main():
     if a.cmd == "hook":
         from .hook import main as run
         return run(a.agent, a.moment)
+    if a.cmd == "gate":
+        from .work import gate_main
+        return gate_main(a.agent)
     if a.cmd == "key":
         cfg = Config()
         ok = a.name in cfg.agents or a.name.removeprefix("hook-") in (cfg.values.get("webhooks") or {})

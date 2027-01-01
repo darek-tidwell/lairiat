@@ -222,7 +222,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif fresh:
                 last = fresh[-1][0]
                 out = "".join(f"id: {st.epoch}.{t}\nevent: {k}\ndata: {json.dumps(d, ensure_ascii=False)}\n\n" for t, k, d in fresh
-                              if k not in ("message", "ask", "typing") or st.may_read(who, seat, d["seq"])) or ": still here\n\n"
+                              if (who == OPERATOR or k != "work") and (k not in ("message", "ask", "typing") or st.may_read(who, seat, d["seq"]))) or ": still here\n\n"
             else:
                 out = ": still here\n\n"
             self.wfile.write(out.encode("utf-8"))
@@ -245,16 +245,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             who, door = str(body["as"]), "carried"
             if who not in self.server.hub.cfg.agents:
                 raise Refused("No such agent.", 404)
+        work = ()
+        if body.get("work"):
+            self._operator_only(who)
+            work = {a for a in self.server.hub.work.lines if self.server.hub.work.on(a)}
         m = self.server.hub.store.post(
             who, body.get("to"), str(body.get("body") or ""), kind=str(body.get("kind") or "message"),
             project=str(body.get("project") or "")[:60], reply_to=int(reply_to) if reply_to else None,
             options=body.get("options") if isinstance(body.get("options"), list) else None, door=door,
-            client_id=str(body["client_id"])[:100] if body.get("client_id") else None, closes=closes, seat=seat)
+            client_id=str(body["client_id"])[:100] if body.get("client_id") else None, closes=closes, seat=seat, work=work)
         self._send(200, m)
 
     def _live_on(self, who):
         """The request that an agent's live line is answering, when this call comes from that line's own tools."""
-        line = self.server.hub.live.lines.get(who) if self.headers.get("X-Lairiat-Live") else None
+        kind, hub = self.headers.get("X-Lairiat-Live"), self.server.hub
+        line = (hub.work if kind == "work" else hub.live).lines.get(who) if kind else None
         return line.ask if line else None
 
     def _no_circle(self, who, body):
@@ -458,6 +463,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.server.hub.store._emit("files", {})
         self._send(200, {"path": name})
 
+    # ---- work mode -------------------------------------------------------------------------------------
+    def work(self, who, q, body, what):
+        """Everything here is the person's alone, but for `gate`: that is how an agent's program asks."""
+        desk, agent = self.server.hub.work, str(body.get("agent") or q.get("agent") or "")
+        if what == "gate":
+            return self._send(200, desk.gate(who, body.get("tool"), body.get("given")))
+        self._operator_only(who)
+        if what in ("allow", "refuse"):
+            desk.decide(body.get("id"), what == "allow", body.get("command"))
+            return self._send(200, {"ok": True})
+        self._send(200, desk.turn_on(agent, str(body.get("path") or ""), bool(body.get("fresh"))) if what == "on" else
+                   desk.stop(agent) if what == "stop" else desk.push(agent, str(body.get("head") or "")))
+
+    def work_read(self, who, q, body, what):
+        self._operator_only(who)
+        desk, agent = self.server.hub.work, str(q.get("agent") or "")
+        desk._line(agent)
+        self._send(200, desk.changes(agent) if what == "changes" else {"log": desk.history(agent)})
+
     def settings(self, who, q, body):
         self._operator_only(who)
         hub = self.server.hub
@@ -506,6 +530,7 @@ ROUTES = [
     ("PUT", r"/api/memory/(.+)", Handler.mem_write), ("POST", r"/api/notes/(keep|discard|confirm|remove|aside)", Handler.mem_settle),
     ("GET", r"/api/history", Handler.mem_history), ("GET", r"/api/find", Handler.find),
     ("GET", r"/api/files", Handler.file_list), ("GET", r"/api/files/(.+)", Handler.file_read), ("POST", r"/api/files", Handler.file_save),
+    ("POST", r"/api/work/(gate|allow|refuse|on|stop|push)", Handler.work), ("GET", r"/api/work/(changes|log)", Handler.work_read),
     ("POST", r"/api/show-folder", Handler.file_show), ("POST", r"/api/settings", Handler.settings),
 ]
 
@@ -520,6 +545,7 @@ class Hub:
         from .folder import Folder
         from .runner import Runner
         from .store import Store
+        from .work import Desk, own_code
         self.cfg, self.started = cfg, time.time()
         self.store = Store(cfg.data / "lairiat.db", cfg.agents, cfg["lease_minutes"], cfg["max_attempts"], cfg["max_hops"])
         for n in [OPERATOR, *cfg.agents]:
@@ -530,6 +556,7 @@ class Hub:
         self.folder = Folder(self)
         self.runner = Runner(self)
         self.live = Lines(self)
+        self.work, self.own_code = Desk(self), own_code()
         self.installer = Installer(self)
         self.http = None
         self._stop = threading.Event()
@@ -550,6 +577,8 @@ class Hub:
                 agents.append({"name": n, "label": a.get("label") or n.title(), "color": a.get("color") or "other",
                                "last": p["last"], "live": p["waiting"] > 0, "how": p["how"], "seats": st.open_seats(n), **self.runner.status(n),
                                "line": self.live.lines[n].status() if n in self.live.lines else None})
+        if who == OPERATOR:
+            now.update(work=self.work.everyone(), own_code=self.own_code)
         return {**now, "me": who, "operator_label": self.cfg["operator_label"], "agents": agents,
                 "projects": self.cfg["projects"], "bridge": str(self.cfg.bridge), "version": __version__}
 
@@ -569,6 +598,7 @@ class Hub:
         for fn in (self.http.serve_forever, self._sweeper, self.files.run, self.runner.run):
             threading.Thread(target=fn, daemon=True).start()
         self.live.start()
+        self.work.start()
         return self.http.server_port
 
     def port(self):
@@ -583,6 +613,7 @@ class Hub:
         self.files.stop()
         self.runner.stop()
         self.live.stop()
+        self.work.stop_all()
         if self.http:
             self.http.shutdown()
             self.http.server_close()
