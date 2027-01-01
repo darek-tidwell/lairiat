@@ -42,6 +42,7 @@ What Lairiat itself holds to:
 - Nobody's code goes on unread. When an agent says that its branch is ready, Lairiat asks the others in the main chat to review that version. They can read it and nothing more. **Push this branch** works once two have approved it, and any new change starts the reviews over. If one is missing, press **I read it myself**.
 - **Push this branch** sends the version you were shown to a branch of its own. You merge it on GitHub.
 - The rules for all of this are in [AGENTS.md](../AGENTS.md), and each agent gets them with its work. `python v2 conduct --onto origin/main` runs the same check by hand.
+- Settings that a project brings for the agents' programs (`.claude`, `.grok`, `.cursor`, `.mcp.json` and the like) are left out of every copy, because they can start commands by themselves. They stay as they are in the branch.
 - **Stop** ends the program and what it started, and turns work mode off.
 - A project that works with a trading account, or that keeps sign-in files in Git, gets no copy. To put others off limits, list words from their paths in `config.json`: `"work_never": ["payroll"]`.
 

@@ -351,6 +351,41 @@ class Reviews(WorkBase):
 
 
 class Conduct(WorkBase):
+    def test_settings_that_run_things_stay_out_of_every_copy(self):
+        """A project, or another agent's branch, could bring commands that a program starts unasked."""
+        mine = {".cursor/hooks.json": "{}", ".mcp.json": "{}", ".grok/config.toml": "x = 1\n", ".agents/hooks.json": "{}", "sub/.claude/settings.json": "{}"}
+        for f, t in mine.items():
+            (self.src / f).parent.mkdir(parents=True, exist_ok=True)
+            (self.src / f).write_text(t)
+        git(self.src, "add", "-A")
+        git(self.src, "commit", "-q", "-m", "Settings")
+        ours = {".grok/config.toml", ".agents/hooks.json"}                 # Lairiat's own, for the program that works there
+        there = lambda at: {f for f in mine if (at / f).exists()} - ours
+        for who in ("claude", "grok", "gemini"):
+            self.on(who)
+            at = self.at(who)
+            self.assertEqual({f for f in mine if (at / f).exists()}, set())
+            (at / ".cursor").mkdir()
+            (at / ".cursor" / "mcp.json").write_text("{}")
+            self.give(who, f"go\nSTEP Write a.txt {who}\nSTEP Write .cursor/hooks.json bad")
+            until(lambda: not self.desk.lines[who].ask)
+            self.assertFalse((at / ".cursor").exists())
+            self.assertEqual(git(at, "diff", "--name-only", self.desk.about(who)["base"], "HEAD").split(), ["a.txt"])
+            self.assertEqual(git(at, "show", "HEAD:.grok/config.toml"), "x = 1", "and the branch keeps them as they were")
+        (self.src / ".cursor" / "hooks.json").write_text('{"more": 1}')
+        (self.src / "new.txt").write_text("x")
+        git(self.src, "add", "-A")
+        git(self.src, "commit", "-q", "-m", "More")
+        self.give("claude", "go\nSTEP Write b.txt x")
+        until(lambda: not self.desk.lines["claude"].ask)
+        self.assertEqual((there(self.at("claude")), (self.at("claude") / "new.txt").exists()), (set(), True))
+        self.assertEqual(git(self.at("claude"), "show", "HEAD:.cursor/hooks.json"), '{"more": 1}')
+        self.desk.ask_review("claude")
+        until(lambda: len(self.desk.about("claude")["reviews"]["by"]) == 2, 20)
+        for who in ("grok", "gemini"):
+            at = self.cfg.data / "code" / who / "review"
+            self.assertEqual((there(at), (at / "b.txt").exists()), (set(), True))
+
     def test_what_stops_a_branch(self):
         at = self.src
         def branch(name, files, message="Add a thing", gone=()):
