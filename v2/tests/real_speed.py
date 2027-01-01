@@ -31,9 +31,7 @@ os.environ.update(HOME=str(home), USERPROFILE=str(home), PATH=str(Path(exe).pare
 def run(think, write, times):
     model = mock_model.start(think, write)
     url = f"http://127.0.0.1:{model.server_address[1]}"
-    (home / ".grok" / "config.toml").write_text(
-        f'[cli]\nauto_update = false\n[models]\ndefault = "m"\n[model.m]\nmodel = "stand-in"\nname = "Stand-in"\nbase_url = "{url}/v1"\napi_key = "none"\n'
-        'context_window = 128000\n')
+    mock_model.grok_settings(home, url)
     env = {"ANTHROPIC_BASE_URL": url, "ANTHROPIC_API_KEY": "sk-ant-api03-stand-in", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1"}
     os.environ.update(env)
     from lairiat.server import Hub

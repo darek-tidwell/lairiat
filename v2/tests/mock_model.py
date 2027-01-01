@@ -8,7 +8,15 @@ import time
 WORDS = ["The ", "stand-in ", "has ", "answered, ", "ten ", "words ", "at ", "an ", "even ", "pace."]
 
 
+def grok_settings(home, url):
+    """Point Grok Build at the stand-in, in a temporary home."""
+    (home / ".grok" / "config.toml").write_text(
+        f'[cli]\nauto_update = false\n[models]\ndefault = "m"\n[model.m]\nmodel = "stand-in"\nname = "Stand-in"\nbase_url = "{url}/v1"\napi_key = "none"\n'
+        'context_window = 128000\n')
+
+
 def start(think=0.0, write=0.0):
+    """`pick`, when set, gets the tools on offer and returns (name, arguments) of one to ask for, once."""
     class H(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -44,6 +52,14 @@ def start(think=0.0, write=0.0):
             if not d.get("stream"):
                 return self.whole({**base, "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"} if claude else {
                     **base, "object": "chat.completion", "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]})
+            tools = {t.get("name") or (t.get("function") or {}).get("name") or "?": t.get("input_schema") or (t.get("function") or {}).get("parameters") or {}
+                     for t in d.get("tools") or []}
+            last = (d.get("messages") or [{}])[-1]
+            if last.get("role") == "tool" or "tool_result" in json.dumps(last.get("content")):
+                s.results.append(last.get("content"))
+            call = None
+            if s.pick and len(tools) > 2:
+                call, s.pick = s.pick(tools), None
             self.close_connection = True
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -58,6 +74,18 @@ def start(think=0.0, write=0.0):
                 out({"type": t, **k}, t)
             if claude:
                 event("message_start", message=base)
+            if call and claude:
+                event("content_block_start", index=0, content_block={"type": "tool_use", "id": "t1", "name": call[0], "input": {}})
+                event("content_block_delta", index=0, delta={"type": "input_json_delta", "partial_json": json.dumps(call[1])})
+                event("content_block_stop", index=0)
+                event("message_delta", delta={"stop_reason": "tool_use", "stop_sequence": None}, usage={"output_tokens": 10})
+                return event("message_stop")
+            if call:
+                out({**base, "choices": [{"index": 0, "finish_reason": None, "delta": {"role": "assistant", "tool_calls": [
+                    {"index": 0, "id": "t1", "type": "function", "function": {"name": call[0], "arguments": json.dumps(call[1])}}]}}]})
+                out({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]})
+                return out(b"[DONE]")
+            if claude:
                 event("content_block_start", index=0, content_block={"type": "text", "text": ""})
             time.sleep(think)
             for i, w in enumerate(WORDS):
@@ -75,7 +103,7 @@ def start(think=0.0, write=0.0):
                 out(b"[DONE]")
 
     class S(http.server.ThreadingHTTPServer):
-        sizes, tools = [], []
+        sizes, tools, results, pick = [], [], [], None
 
         def handle_error(self, *a):
             pass

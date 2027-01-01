@@ -450,8 +450,7 @@ class Live(Base):
         self.ready()
         (self.cfg.data / "signed-out").write_text("")
         for n in ("claude", "gemini", "grok"):
-            self.hub.live.lines[n].drop()
-            self.hub.live.lines[n].retry()
+            self.hub.live.lines[n].prog.p.kill()
         began = time.monotonic()
         m = [self.st.post("you", [n], "hi", kind="ask") for n in ("claude", "gemini", "grok")]
         for n in ("claude", "gemini", "grok"):

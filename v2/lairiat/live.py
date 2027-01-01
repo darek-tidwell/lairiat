@@ -292,7 +292,7 @@ class Antigravity(Program):
 
 class Grok(Program):
     program = "grok"
-    PROFILE = ("---\nname: lairiat\ndescription: Answers in the Lairiat hub\ntools:\n  - read_file\n  - grep\n  - list_dir\n---\n"
+    PROFILE = ("---\nname: lairiat\ndescription: Answers in the Lairiat hub\ntools:\n  - read_file\n  - grep\n  - list_dir\n  - Read\n  - Grep\n  - Glob\n---\n"
                "You answer messages in a chat on this computer, shared by one person and several AI agents.\n")
 
     def argv(self, mode):

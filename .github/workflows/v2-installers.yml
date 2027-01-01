@@ -32,3 +32,6 @@ jobs:
           git worktree add --detach ../../before c18be1e
           python tests/real_speed.py ${{ matrix.agent }} ../../before/v2
           python tests/real_speed.py ${{ matrix.agent }}
+      - name: What a live agent may do
+        if: matrix.agent != 'gemini'
+        run: python tests/real_tools.py ${{ matrix.agent }}
