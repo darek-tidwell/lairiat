@@ -39,4 +39,12 @@ print("connect:", now["connected"])
 assert now["connected"] == "on"
 assert call("/api/setup", {"agent": agent, "on": False})["connected"] == "off"
 print("disconnect: off")
+# Nobody is signed in here, so the live line must say exactly that, and soon.
+line, began = hub.live.lines[agent], time.time()
+m = hub.store.post("you", [agent], "Are you there?", kind="ask")
+while line.state not in ("signin", "failed") and time.time() - began < 60:
+    time.sleep(0.1)
+print(f"signed out, shown {time.time() - began:.1f} s after asking: {line.state}: {line.why}")
+assert line.state == "signin"
+assert hub.store._ask(m["seq"], agent)["state"] == "waiting"
 hub.stop()

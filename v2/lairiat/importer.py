@@ -79,4 +79,5 @@ def run(store, text, operator_names):
                                     m["item"][:60], label + body, "import", cid))
             store.db.execute("UPDATE messages SET thread=seq WHERE seq=?", (cur.lastrowid,))
             added += 1
+        store.fill_audience()
     return added, skipped

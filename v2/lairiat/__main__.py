@@ -1,6 +1,8 @@
 """python -m lairiat [serve | setup | check | send | reply | wait | mcp | hook | key | import]"""
 import argparse
 import json
+import os
+import subprocess
 import sys
 import time
 import webbrowser
@@ -9,7 +11,22 @@ from . import __version__
 from .config import OPERATOR, Config, fail, which
 
 
-def serve(a):
+def close_other(there):
+    """End a hub of another version, with the programs it has open. Messages are kept in the log, so nothing said is lost."""
+    pid = there.get("pid")
+    if not isinstance(pid, int) or pid < 5 or pid == os.getpid():
+        return False
+    try:
+        if os.name == "nt":
+            return subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=15).returncode == 0
+        import signal
+        os.kill(pid, signal.SIGINT)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def serve(a, again=False):
     from .server import Hub
     cfg = Config()
     if a.port is not None:
@@ -22,7 +39,20 @@ def serve(a):
         import urllib.request
         try:
             with urllib.request.urlopen(url + "/api/health", timeout=2) as r:
-                if json.load(r).get("app") == "lairiat":
+                there = json.load(r)
+                if there.get("app") == "lairiat":
+                    if there.get("version") != __version__:
+                        # Somebody who starts this version by hand wants this one. The one at sign-in leaves a running hub alone.
+                        if a.open and not again and close_other(there):
+                            print(f"Closed Lairiat {there.get('version')}, which was still running.", flush=True)
+                            for _ in range(50):
+                                time.sleep(0.2)
+                                try:
+                                    urllib.request.urlopen(url + "/api/health", timeout=1).close()
+                                except OSError:
+                                    break
+                            return serve(a, True)
+                        fail(f"Another version of Lairiat ({there.get('version')}) is still running. Close its window, then start this one again.")
                     print(f"Lairiat is already running at {url}")
                     if a.open:
                         webbrowser.open(url)
@@ -46,9 +76,10 @@ def check(a):
     cfg = Config()
     print(f"Lairiat {__version__}, Python {sys.version.split()[0]}\nSettings: {cfg.path}\nFile door: {cfg.bridge}\n")
     for n, v in cfg.agents.items():
-        w = v.get("wake") or {}
-        exe = (w.get("argv") or ["?"])[0]
-        print(f"{n:10} {exe:8} {'found at ' + which(exe) if which(exe) else 'not found':50} wake {'on' if w.get('enabled') else 'off'}")
+        w, live = v.get("wake") or {}, v.get("live") or {}
+        exe = {"claude": "claude", "agy": "agy", "grok": "grok"}.get(live.get("kind")) or (w.get("argv") or ["?"])[0]
+        how = f"live replies {'on, ' + live.get('mode', 'fast') if live.get('enabled') else 'off'}" if live else f"wake {'on' if w.get('enabled') else 'off'}"
+        print(f"{n:10} {exe:8} {'found at ' + which(exe) if which(exe) else 'not found':50} {how}")
     from . import setup
     print("\nSetup (python v2 setup):")
     for s in setup.steps():
@@ -84,6 +115,13 @@ def main():
     s = sub.add_parser("hook", help="Claude Code hook")
     s.add_argument("moment", choices=("start", "stop"))
     s.add_argument("--agent", default="claude")
+    s = sub.add_parser("gate", help="Antigravity hook: asks the hub before each step in work mode")
+    s.add_argument("--agent", required=True)
+    s.add_argument("--at", default="work")
+    s = sub.add_parser("conduct", help="check the branch that is open here against the rules in AGENTS.md")
+    s.add_argument("--onto", default="origin/main")
+    s.add_argument("--branch", default="")
+    s.add_argument("--others", default="", help=argparse.SUPPRESS)
     s = sub.add_parser("key", help="show the path of an agent's or webhook's key file")
     s.add_argument("name")
     s = sub.add_parser("import", help="copy an old Agent_comms.md into the log (stop the hub first)")
@@ -110,6 +148,12 @@ def main():
     if a.cmd == "hook":
         from .hook import main as run
         return run(a.agent, a.moment)
+    if a.cmd == "gate":
+        from .work import gate_main
+        return gate_main(a.agent, a.at)
+    if a.cmd == "conduct":
+        from .conduct import main as run
+        raise SystemExit(run(a.onto, a.branch, a.others))
     if a.cmd == "key":
         cfg = Config()
         ok = a.name in cfg.agents or a.name.removeprefix("hook-") in (cfg.values.get("webhooks") or {})

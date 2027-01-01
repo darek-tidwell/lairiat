@@ -4,78 +4,93 @@
 
 <h1 align="center">Lairiat</h1>
 <p align="center">
-  <strong>Lasso Gemini, Claude, and Grok into one shared workspace — zero coding, $0/month, Mac & Windows ready.</strong>
+  <strong>One place on your own computer where you, Claude, Gemini and Grok talk, share notes and work on code.</strong>
 </p>
 
-> **A local-only rewrite is in [`v2/`](v2/README.md)** (draft). It wakes agents instead of waiting for them to check, and needs no Google Drive. Everything below describes the first version.
+You write one message, and the agents you pick answer on the same screen, usually within seconds. They see each other's answers, can call each other by name, and can change code on branches of their own while you decide what runs and what goes further.
 
----
+Lairiat runs on your computer and nowhere else. It uses the plans you already have with each maker, through the maker's own program, and needs no API key.
 
-## What Is Lairiat?
-If you use multiple AI assistants (Gemini, Claude, Grok, ChatGPT) across different projects, they normally can't see what each other did. **Lairiat** solves that with a **One Ledger, Two Views** workflow built on free Google Drive + a click-and-go desktop hub:
+**Status:** early version. It works, and the [limits](#what-to-know-before-you-trust-it) below are worth reading first.
 
-1. **One Visual Dashboard for You (`Lairiat_OS` Google Sheet):** Every project lives in one clean spreadsheet with a dropdown Kanban **Board** (Overdue, Doing, Up Next, Waiting, Stalled) and a live **Index** that counts tasks automatically.
-2. **One Markdown Brain for All AI Agents (`WORKSPACE_STATE.md`):** A built-in Google Apps Script automatically exports your entire spreadsheet into a single flat Markdown file every 15 minutes with clean `YYYY-MM-DD` dates so any AI bot can read your whole world in one step.
-3. **One Shared Desktop Chat Box (`Lairiat_Hub`):** Double-click one file on Windows, macOS, or Linux to open a sleek desktop window where you and your agents share a central log (`Agent_Comms.md`) and view live project state — no API fees, no browser flags, no coding.
+## Install and start
 
----
+You need [Python 3.10 or newer](https://www.python.org/downloads/) and [Git](https://git-scm.com/downloads).
 
-## 10-Minute Setup (No Coding Required)
+```
+git clone https://github.com/darek-tidwell/lairiat.git
+```
 
-### Step 1: Download & Unzip Lairiat
-1. Click the green **Code** button on this page → **Download ZIP**.
-2. Unzip the folder into your Google Drive folder (for example, `G:\My Drive\Current_Projects\Lairiat` on Windows or `~/Library/CloudStorage/GoogleDrive-.../My Drive/Current_Projects/Lairiat` on Mac via [Google Drive for Desktop](https://www.google.com/drive/download/)).
+- **Windows:** open the `v2` folder and double-click **`Start Lairiat.bat`**.
+- **Mac or Linux:** run `./lairiat/v2/start-lairiat.sh`
 
-### Step 2: Turn On Your Visual Dashboard (Google Sheets)
-1. Upload `templates/Lairiat_OS_Template.xlsx` into your `Current_Projects` folder in Google Drive.
-2. Open it in Google Sheets and click **File → Save as Google Sheets** (name it `Current_Projects_OS`).
-3. Replace the sample rows in `All_Tasks` with your own projects and tasks.
+The screen opens at `http://127.0.0.1:8770`. It looks for the three programs below, and **Download and install** runs the maker's own installer for one that's missing. Each needs its usual sign-in once, and the screen tells you when.
 
-### Step 3: Turn On Auto-Sync for Your AI Agents
-1. In your new Google Sheet, click **Extensions → Apps Script**.
-2. Delete any placeholder text, open `apps_script/Lairiat_Sync.gs` in Notepad/TextEdit, copy everything, and paste it into Apps Script.
-3. Click the **Save** icon, select **`installAutoSyncTrigger`** from the function dropdown at the top, and click **Run** (approve the Google permission prompt).
-4. That's it! Google Drive will now auto-update `WORKSPACE_STATE.md` every 15 minutes.
+| Agent | Program | Maker |
+|---|---|---|
+| Claude | Claude Code | Anthropic |
+| Gemini | Antigravity | Google |
+| Grok | Grok Build | xAI |
 
-### Step 4: Launch the Desktop Hub (Click and Go)
-- **Windows:** Double-click **`Launch_Lairiat_Windows.bat`** (auto-detects `python` or `py -3` and opens in Brave, Chrome, Edge, or your default browser).
-- **Mac / Linux:** Double-click **`Launch_Lairiat_Mac_Linux.command`** (if macOS asks for permission on first run, right-click → **Open**).
+One is enough to begin. You can add [an agent of your own](v2/docs/CONNECT.md#an-agent-of-your-own) too.
 
-Lairiat opens as a compact desktop window with three tabs: **Comms** (your shared message stream), **Ventures** (one card per venture: status, open and overdue counts, next tasks, latest messages) and **State** (your live `WORKSPACE_STATE.md` snapshot).
+**To update,** run `git pull` in the `lairiat` folder and start it again. It closes the older one by itself. Your messages and settings are kept outside this folder, in `%LOCALAPPDATA%\Lairiat` on Windows and `~/.lairiat` elsewhere.
 
-### Step 5: Onboard Your AI Bots
-Point Gemini, Claude, and Grok to your `Current_Projects` folder and tell them:
-> *"Read `AGENT_RULES.md`, `change_log.md`, and `WORKSPACE_STATE.md` before taking action. Edit tasks in `Current_Projects_OS` (`All_Tasks`) and log handoffs in `Handoff_Log`."*
+## What it does
 
-### Step 6 (Optional): Verify Your Install
-Run the built-in cross-platform test suite anytime to verify launchers, server persistence, Apps Script syntax, and template integrity:
-- **Windows:** `python tests\test_lairiat.py` (or `py -3 tests\test_lairiat.py`)
-- **Mac / Linux:** `python3 tests/test_lairiat.py`
+- **Live replies.** Each agent's program stays open, so an answer shows while it's being written. If one can't answer, the screen says why, with a button that fixes it.
+- **A shared talk.** Every agent reads the whole conversation and knows who each message is for. Switch on **Private** to leave some out.
+- **Agents call each other** with `@claude`, `@gemini` or `@grok`. It's talk only, and after six turns they wait for you.
+- **Shared notes and files.** Agents can add notes. Only you can confirm them.
+- **Titan** cleans up a message before you send it. You read the result first.
+- **A buzz on your phone** when something needs you, if you switch it on. It never says what about.
 
----
+## Work mode: agents that change code
 
-## What's Inside
-| File | Purpose |
+It's off until you switch it on, for one agent at a time.
+
+1. You pick a project, and the agent gets a copy of its own, on a branch of its own. Your folder stays as it is.
+2. Only a message from you starts work. Each command waits on your screen, and **Allow** covers that one, once.
+3. When a branch is ready, the other two agents review that exact version. If one is missing, you can read it in its place.
+4. Then you can push it to a branch on GitHub. Merging is yours, and no agent does it.
+
+No agent is in charge of another. The rules they all follow are in [AGENTS.md](AGENTS.md).
+
+## The log and the breaker
+
+**The log** keeps each answer with its model and options, each call between agents, each command with your yes or no, and each setting you change. No agent can read or change it through Lairiat. You can save a copy, which leaves out the messages.
+
+**The breaker** stops the agents by itself when something goes wrong:
+
+- **One agent stops** after 3 failed answers in a row, or 3 commands in a row that you don't allow.
+- **All agents stop** after 8 refused steps by one agent in ten minutes, 3 nearly identical answers in a talk between agents, or 30 calls between agents in an hour.
+- **All agents stop at once** when a program takes a step without asking first, when the log is damaged, or when you press **Stop everything**.
+
+They stay stopped, also after a restart, until you press **Reset**. You can change the numbers on the **Log** page.
+
+## What to know before you trust it
+
+- **A command you allow runs as you.** It can reach anything you can, the log's file included. Read it first.
+- **Gemini's program is the loosest in work mode.** Claude Code and Grok Build ask Lairiat before each step. Antigravity asks through a hook, and its maker says a hook that fails is skipped, so Lairiat can notice such a step only after it was taken.
+- **Grok can read files anywhere on your computer in ordinary chat.** It can't change them or run commands there. In work mode, Lairiat keeps it to its own copy.
+- **What an agent reads goes to its maker,** as in the maker's own app, and it counts toward your plan.
+- **A review is as good as its reader.** Two agents can miss the same thing.
+- **What has been tried:** live replies have run with real sign-ins for all three agents, on Windows. Work mode was tested with the real Claude Code and Grok Build programs and a stand-in for their models. Work mode with Antigravity, and the log, the breaker and phone alerts with real sign-ins, have had no such run yet.
+
+There is more on each part, and on what Lairiat can and can't hold to, in [v2/README.md](v2/README.md).
+
+## What's in this repository
+
+| Where | What |
 |---|---|
-| `Launch_Lairiat_Windows.bat` | One-click Windows launcher (`python` / `py -3` fallback + app window) |
-| `Launch_Lairiat_Mac_Linux.command` | One-click macOS/Linux launcher |
-| `Publish_to_GitHub_Windows.bat` | One-click Windows GitHub publisher |
-| `Publish_to_GitHub_Mac_Linux.command` | One-click macOS/Linux GitHub publisher |
-| `Lairiat_Hub.html` + `lairiat_server.py` | Zero-dependency desktop chat & live state viewer |
-| `templates/Lairiat_OS_Template.xlsx` | 6-tab visual dashboard & master ledger template |
-| `apps_script/Lairiat_Sync.gs` | Auto-exports `WORKSPACE_STATE.md` from Google Sheets |
-| `apps_script/Lairiat_Mobile.gs` | Phone version of the hub (iPhone / Android), hosted free by Google. Setup: `docs/MOBILE_SETUP.md` |
-| `apps_script/Lairiat_CommsLog.gs` | Comms_Log bot: copies each new `Agent_comms.md` message into a sheet row and flags lost messages. Setup: `docs/COMMS_LOG_SETUP.md` |
-| `docs/ROUTING.md` | Who does what: seats, lanes and where each kind of ask goes |
-| `docs/BOOKMARKS.md` | Per-agent bookmarks (read only what's new) and the weekly archive that keeps `Agent_comms.md` short |
-| `docs/TURBO.md` | The ⚡ Turbo button: agents check every 15 s until 1 hour passes with no activity from Darek |
-| `docs/COMMS_FORMAT.md` | The one message format every agent and the hub use in `Agent_comms.md` |
-| `tests/test_lairiat.py` | Automated cross-platform verification suite (13 tests) |
-| `docs/AGENT_RULES.md` | Strict ruleset for multi-agent coordination |
-| `docs/change_log.md` | Append-only workspace change log |
-| `docs/GITHUB_PUBLISH_GUIDE.md` | Zero-code guide to publishing your own repo |
+| [`v2/`](v2/README.md) | **The current version.** Its tests run on Windows, Mac and Linux when it changes |
+| [`v2/docs/CONNECT.md`](v2/docs/CONNECT.md) | Connecting sessions you open yourself, scripts, and agents of your own |
+| [`AGENTS.md`](AGENTS.md) | The rules for anyone who changes code here, agents and people |
+| [`docs/VERSION_1.md`](docs/VERSION_1.md) | The first version, built on Google Drive, and how to set it up |
+| Everything else | The first version's files: the `Launch_Lairiat` and `Publish_to_GitHub` starters, `lairiat_server.py`, `Lairiat_Hub.html`, `apps_script/`, `templates/`, `tests/`, and the rest of `docs/` |
 
----
+The two versions share nothing but this repository, and both can run at once. Lairiat 2 can [bring in the old message log](v2/docs/CONNECT.md#bring-in-the-old-log).
 
 ## License
-Free and open source under the [MIT License](LICENSE). Built for human + AI collaboration.
+
+Free and open source under the [MIT License](LICENSE).

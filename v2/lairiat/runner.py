@@ -1,4 +1,4 @@
-"""The wake-up. This is the part the first Lairiat didn't have.
+"""Waking an agent of your own, one that live.py has no open line for.
 
 When a request is for an agent that isn't already listening, the hub starts that agent's own command-line
 program once, hands it the request, and posts what it prints as the reply. It is off until the person turns it
@@ -14,9 +14,10 @@ import threading
 import time
 
 from .config import HUB, OPERATOR, which
+from .live import kill
 from .store import Refused
 
-GRACE_SECONDS = 1.5         # a live agent gets this long to pick a request up before a new process is started
+GRACE_SECONDS = 0.5         # a live agent gets this long to pick a request up before a new process is started
 TAIL = ("\nAnswer the request above. Your printed answer is posted in the hub exactly as you write it, so write only the answer. "
         "If you can't do it, say what you need.\n")
 
@@ -32,7 +33,7 @@ class Runner:
         with self.lock:
             procs = [p for p in self.busy.values() if p]
         for p in procs:
-            self._kill(p)
+            kill(p)
 
     def wake(self, name):
         return self.hub.cfg.agents[name].get("wake") or {}
@@ -43,13 +44,19 @@ class Runner:
         return {"wake": bool(w.get("enabled")), "program": exe, "found": bool(exe and which(exe)),
                 "running": name in self.busy, "last_run": self.last.get(name)}
 
+    def end(self, name):
+        p = self.busy.get(name)
+        if p:
+            kill(p)
+
     def set_enabled(self, name, on):
         if not self.wake(name).get("argv"):
             raise Refused(f"{name} has no command to start. Add one in config.json.")
         try:
-            self.hub.cfg.save_wake(name, on)
+            self.hub.cfg.save_agent(name, "wake", "enabled", bool(on))
         except (OSError, ValueError) as e:
             raise Refused(f"Couldn't save that: {e}", 500)
+        self.hub.store.log.add("setting", OPERATOR, name, text=f"Wake when asked {'on' if on else 'off'}")
         self._tell(name)
 
     def _tell(self, name):
@@ -78,10 +85,12 @@ class Runner:
             return False
         now = int(time.time() * 1000)
         for name in self.hub.cfg.agents:
-            w = self.wake(name)
-            if not w.get("enabled") or name in self.busy or st.presence[name]["waiting"] > 0:
+            if st.halted(name):
                 continue
-            waiting = [a for a in st.asks(name, seat="") if a["state"] == "waiting"]      # not those for one open session
+            w = self.wake(name)
+            if not w.get("enabled") or not w.get("argv") or name in self.hub.live.lines or name in self.busy or st.presence[name]["waiting"] > 0:
+                continue
+            waiting = [a for a in st.asks(name, seat="") if a["state"] == "waiting" and not a["work"] and (a["created"] >= self.hub.breaker.held(name) or a["seq"] in self.hub.live.wanted)]      # not those for one open session
             due = [a for a in waiting if now - a["created"] >= GRACE_SECONDS * 1000]
             if not due:
                 soon = soon or bool(waiting)
@@ -118,6 +127,10 @@ class Runner:
             with self.lock:
                 self.busy.pop(name, None)
             if not st.closed:
+                if st.halted(name):
+                    st.log.add("cut short", name, name, ask["seq"], "Lairiat's breaker stopped it.", line="wake")
+                else:
+                    st.log.add("answered" if ok else "failed", name, name, ask["seq"], "" if ok else note, line="wake", asker=ask["sender"], total=int((time.time() - began) * 1000))
                 if not ok:
                     st.session(name, "")                # a lost or damaged session must not fail every later try
                     try:
@@ -167,7 +180,7 @@ class Runner:
             try:
                 out, err = p.communicate(feed.encode("utf-8") if feed is not None else None, timeout=float(w.get("timeout_seconds", 600)))
             except subprocess.TimeoutExpired:
-                self._kill(p)
+                kill(p)
                 p.communicate()
                 raise RuntimeError(f"No answer after {int(float(w.get('timeout_seconds', 600)))} seconds, so it was stopped.")
             return self.read(w, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"), p.returncode)
@@ -204,17 +217,3 @@ class Runner:
         if not isinstance(text, str) or not text.strip():
             raise RuntimeError("It finished without an answer.")
         return text, str(d.get(w["session_field"]) or "")
-
-    @staticmethod
-    def _kill(p):
-        """Stop the program and anything it started, and nothing else."""
-        if p.poll() is not None:
-            return
-        try:
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, timeout=10)
-            else:
-                import signal
-                os.killpg(p.pid, signal.SIGKILL)
-        except (OSError, subprocess.SubprocessError):
-            p.kill()

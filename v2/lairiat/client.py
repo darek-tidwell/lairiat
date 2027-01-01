@@ -54,5 +54,11 @@ class Client:
     def page(self, path):
         return self.call("GET", "/api/memory/" + quote(path))
 
-    def save_page(self, path, body, if_version):
-        return self.call("PUT", "/api/memory/" + quote(path), body={"body": body, "if_version": if_version})
+    def save_page(self, path, body, if_version, source="", check_by=""):
+        return self.call("PUT", "/api/memory/" + quote(path), body={"body": body, "if_version": if_version, "source": source, "check_by": check_by})
+
+    def file(self, path, offset=0):
+        return self.call("GET", "/api/files/" + quote(path), {"offset": int(offset or 0)})
+
+    def save_file(self, name, text):
+        return self.call("POST", "/api/files", body={"name": name, "text": text})

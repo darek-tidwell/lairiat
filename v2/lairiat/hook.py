@@ -12,6 +12,10 @@ from .client import Client, HubDown, HubError
 
 
 def main(agent, moment):
+    if os.environ.get("LAIRIAT_LIVE"):
+        return                                   # opened by the hub, which gives it its requests itself
+    if os.environ.get("GROK_HOOK_EVENT") or os.environ.get("GROK_SESSION_ID"):
+        return                                   # Grok Build runs Claude Code's hooks too, and would take Claude's requests as Claude
     try:
         given = json.loads(sys.stdin.read().lstrip("\ufeff") or "{}")
     except ValueError:
