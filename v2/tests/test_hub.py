@@ -482,7 +482,7 @@ class SharedFolder(Base):
         self.assertEqual(len(list((self.cfg.data / "older files").rglob("todo.*.md"))), 1, "the older copy is kept")
 
     def test_reading(self):
-        (self.root / "big.txt").write_text("line\n" * 20000, encoding="utf-8")
+        (self.root / "big.txt").write_bytes(b"line\r\n" * 20000)        # as Windows programs write it
         d = self.claude.file("big.txt")
         self.assertEqual(d["text"] + self.claude.file("big.txt", d["next"])["text"], ("line\n" * 20000)[:2 * len(d["text"])])
         (self.root / "pic.png").write_bytes(b"\x89PNG\0\0")

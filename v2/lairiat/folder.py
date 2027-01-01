@@ -84,10 +84,10 @@ class Folder:
         """The words in a file, or None for a picture, a PDF and the like."""
         raw = p.read_bytes()
         if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
-            return raw.decode("utf-16", "replace")
+            return raw.decode("utf-16", "replace").replace("\r\n", "\n")
         if b"\0" in raw[:8192] or raw[:5] == b"%PDF-":
             return None
-        return raw.decode("utf-8-sig", "replace")
+        return raw.decode("utf-8-sig", "replace").replace("\r\n", "\n")
 
     def read(self, name, offset=0):
         p = self._at(name)
