@@ -116,8 +116,9 @@ function holdup(a) {
     answering: () => [`${n} is on another request first.`], ready: () => [`Agents have asked ${n} a lot this hour, so this one waits its turn.`]}[line.state]?.() || null;
 }
 const secs = ms => `${(ms / 1000).toFixed(ms < 9950 ? 1 : 0)}s`;
+const modelName = s => { const m = s.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?![\d])/); return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}` : s; };
 function speed(t) {      // the one number worth reading when an answer felt slow: whose seconds they were
-  return h('span', {title: 'Counted from when the agent got your message'}, `${t.wait > 2000 ? `waited ${span(t.wait)}, then ` : ''}first words in ${secs(t.first)}, done in ${secs(t.total)}`);
+  return h('span', {title: 'Counted from when the agent got your message'}, `${t.wait > 2000 ? `waited ${span(t.wait)}, then ` : ''}first words in ${secs(t.first)}, done in ${secs(t.total)}${t.model ? `, ${modelName(t.model)}` : ''}`);
 }
 // The first version counted from when the message was sent, so one that had been waiting looked like an hour of thinking.
 const fair = t => t && t.wait == null ? {wait: t.hub, first: Math.max(0, t.first - t.hub), total: Math.max(0, t.total - t.hub)} : t;

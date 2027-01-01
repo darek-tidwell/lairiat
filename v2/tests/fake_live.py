@@ -118,7 +118,7 @@ if mode == "claude":
             say({"type": "result", "subtype": "success", "is_error": True, "result": "You’ve hit your session limit"})
             continue
         say({"type": "system", "subtype": "init"})
-        say({"type": "stream_event", "event": {"type": "message_start"}})
+        say({"type": "stream_event", "event": {"type": "message_start", "message": {"model": "claude-opus-5-9"}}})
         say({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": a}}})
         time.sleep(0.3 if "STREAM" in line else 0)
         say({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": b}}})

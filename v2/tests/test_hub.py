@@ -917,6 +917,7 @@ class LiveCalls(LiveBase):
         self.assertEqual((a["sender"], a["targets"], b["sender"], b["reply_to"], b["targets"]), ("gemini", ["you", "claude"], "claude", a["seq"], ["gemini"]))
         self.assertEqual(self.wrote("prompts-grok"), [], "a plain name calls nobody")
         g = self.got("claude")
+        self.assertEqual(b["took"]["model"], "claude-opus-5-9", "the answer names what wrote it")
         self.assertIn('from="gemini" to="you,claude"', g)
         self.assertIn('for-you="yes"', g)
         self.assertIn("Gemini wants to hear from you", g)

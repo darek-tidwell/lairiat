@@ -106,6 +106,7 @@ class Program:
     name = program = ""
     fast = ()
     quiet = QUIET_SECONDS
+    model = ""                  # what answered last, in the maker's own words, when the program says so
 
     def __init__(self, hub, agent, cfg):
         self.hub, self.agent, self.cfg = hub, agent, cfg
@@ -297,7 +298,7 @@ class Claude(Program):
             e = d.get("event") or {}
             if d.get("type") == "stream_event" and not d.get("parent_tool_use_id"):
                 if e.get("type") == "message_start":
-                    said = ""
+                    said, self.model = "", str((e.get("message") or {}).get("model") or "")[:60]
                 elif (e.get("delta") or {}).get("type") == "text_delta":
                     said += e["delta"].get("text") or ""
                     show(said)
@@ -747,7 +748,7 @@ class Line:
             if not reply.strip():
                 raise RuntimeError("It finished without an answer.")
             prog.turns += 1
-            took = {"wait": t["wait"], "first": t["first"] if t["first"] is not None else since(), "total": since()}
+            took = {"wait": t["wait"], "first": t["first"] if t["first"] is not None else since(), "total": since(), **({"model": prog.model} if prog.model else {})}
             if going():
                 self.ears.had.add(st.post(self.agent, [], reply, kind="result", reply_to=seq, door=self.by, took=took,
                                           calls=() if self.by == "review" else self.hub.live.called(reply))["seq"])
