@@ -8,7 +8,7 @@ import threading
 import time
 
 from .config import which
-from .live import KINDS, Claude, NeedsSignIn
+from .live import KINDS, Claude, NeedsSignIn, clean, kill
 from .store import Refused
 
 LONGEST, SECONDS, WARM_SECONDS = 20_000, 45, 300
@@ -79,6 +79,8 @@ class Titan:
             raise Refused("There's nothing for Titan to clean up yet.")
         if len(text) > LONGEST:
             raise Refused("That's too long for Titan in one go.")
+        if self.hub.store.halted(""):
+            raise Refused(self.hub.store.halted(""), 423)
         if not self.busy.acquire(timeout=20):           # the next program may just be opening
             raise Refused("Titan is still on the last one.", 409)
         try:
@@ -88,13 +90,16 @@ class Titan:
                 p = p.close()                       # None
             p = p or self._open()
             names = [self.hub.cfg.agents[a].get("label") or a.title() for a in dict.fromkeys(str(t).split("/")[0] for t in to or ()) if a in self.hub.cfg.agents]
-            end = time.monotonic() + SECONDS
+            began, log = time.monotonic(), self.hub.store.log
+            end = began + SECONDS
             try:
                 new = p.hand(ASK.format(who=" and ".join(names) or "the reader", text=text), lambda t: None, lambda: not self.closed, end)
             except Exception as e:
+                log.add("failed", "titan", "", text=clean(e), line="titan", total=int((time.monotonic() - began) * 1000))
                 raise Refused(f"Titan couldn't clean it up: {str(e)[:200] or 'no answer'} Your message is as it was.", 502)
             finally:
                 p.close(True)                       # every message gets a program that hasn't seen another
+            log.add("cleaned up", "titan", "", text="Your words, before you sent them.", line="titan", model=p.model, size=len(text), total=int((time.monotonic() - began) * 1000))
             new = re.sub(r"^<<<MESSAGE\s*\n?|\n?\s*MESSAGE>>>$", "", new.strip()).strip()
             if not new or len(new) > 2 * len(text) + 400:
                 raise Refused("Titan answered your message in place of cleaning it up, so your words are as they were.", 502)
@@ -110,7 +115,7 @@ class Titan:
             return
         try:
             self.until = time.monotonic() + WARM_SECONDS
-            if not self.warm and not self.closed:
+            if not self.warm and not self.closed and not self.hub.store.halted(""):
                 self.warm = self._open()
         except Refused:
             pass
@@ -123,6 +128,13 @@ class Titan:
             self.busy.release()
             if p:
                 p.close()
+
+    def rest(self):
+        """Close the one that is kept ready, or end the one at work."""
+        p = self.warm
+        self.until = 0.0
+        if p and p.p:
+            kill(p.p)
 
     def stop(self):
         self.closed = True

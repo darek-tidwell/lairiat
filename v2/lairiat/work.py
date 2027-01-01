@@ -28,6 +28,7 @@ from . import conduct, guard
 from .conduct import SIGN_IN_FILE
 from .config import HUB, OPERATOR, atomic_write, which
 from .live import KINDS, OPUS, V2, Antigravity, Claude, Grok, Line, Program, clean, kill
+from .journal import by
 from .store import Refused
 
 ANSWER_SECONDS = 55 * 60    # a command nobody has answered by then is refused
@@ -438,6 +439,7 @@ class WorkLine(Line):
     def say(self, state, why=""):
         if (state, why) != (self.state, self.why):
             self.state, self.why, self.since = state, why, time.time()
+            self.note_down(state, why)
             self.tell()
 
     def start(self):
@@ -452,13 +454,17 @@ class WorkLine(Line):
 
     def waiting(self):
         live = self.hub.live
-        return [a for a in self.hub.store.asks(self.agent) if a["work"] == "1" and a["sender"] == OPERATOR and a["state"] == "waiting" and (a["created"] >= live.began or a["seq"] in live.wanted)]
+        return [a for a in self.hub.store.asks(self.agent) if a["work"] == "1" and a["sender"] == OPERATOR and a["state"] == "waiting" and (a["created"] >= self.from_when() or a["seq"] in live.wanted)]
 
     def step(self):
         st = self.hub.store
         if not self.hub.work.on(self.agent):
             self.drop(True)
             self.say("off")
+            return 2
+        if self.stopped():
+            self.drop(True)
+            self.say("tripped")
             return 2
         if st.setting("paused"):
             self.say("paused")
@@ -528,13 +534,13 @@ class ReviewLine(WorkLine):
 
     def waiting(self):
         live = self.hub.live
-        return [a for a in self.hub.store.asks(self.agent) if a["work"].startswith("r:") and a["sender"] == HUB and a["state"] == "waiting" and (a["created"] >= live.began or a["seq"] in live.wanted)]
+        return [a for a in self.hub.store.asks(self.agent) if a["work"].startswith("r:") and a["sender"] == HUB and a["state"] == "waiting" and (a["created"] >= self.from_when() or a["seq"] in live.wanted)]
 
     def step(self):
         todo = self.waiting()
         if not todo:
             return 2
-        if not self.cfg.get("enabled") or self.hub.store.setting("paused") or not which(self._kind().command()[0]):
+        if not self.cfg.get("enabled") or self.stopped() or self.hub.store.setting("paused") or not which(self._kind().command()[0]):
             self.say("off")
             return 2
         if self.state in ("failed", "signin") and time.time() < self.again:
@@ -599,10 +605,14 @@ class Desk:
             self.state = {**self.state, agent: {**self.about(agent), **k}}
             self.hub.store.setting("work", self.state, tell=False)
 
-    def log(self, agent, what, text, seq=None):
+    def log(self, agent, what, text, seq=None, who="", brief=None):
+        """What the Code page shows for one agent, and an entry in the log for all of them."""
+        if seq is None and self.lines[agent].ask:
+            seq = self.lines[agent].ask
         with self.hub.store.cond:
             if not self.hub.store.closed:
                 self.hub.store.db.execute("INSERT INTO work_log(at,agent,seq,what,text) VALUES(?,?,?,?,?)", (int(time.time() * 1000), agent, seq, what, text[:MAX_COMMAND]))
+        self.hub.store.log.add(what, who or by(agent, what), agent, seq, text if brief is None else brief)
 
     def history(self, agent, limit=60):
         with self.hub.store.cond:
@@ -637,7 +647,7 @@ class Desk:
         if answer == "yes":
             return True, ""
         if answer == "no":
-            self.log(line.agent, "refused", f"{tool}: {text} {json.dumps(given, ensure_ascii=False)[:600]}", line.ask)
+            self.log(line.agent, "refused", f"{tool}: {text} {json.dumps(given, ensure_ascii=False)[:600]}", line.ask, brief=f"{doing(line.cfg['cwd'], tool, given)}: {text}")
             return False, text
         st = self.hub.store
         with st.cond:
@@ -690,12 +700,14 @@ class Desk:
         return {"decision": "auto_approve" if str(tool).lower() in RUNS else "allow"}
 
     def passed_by(self, line, tool):
-        self.log(line.agent, "stopped", f"{tool} was used without asking", line.ask)
+        self.log(line.agent, "went past", f"{tool} was used without asking", line.ask)
 
     # ---- what the person does ----
     def turn_on(self, agent, path="", fresh=False):
         """Make the agent's own copy, or go on in the one it has."""
         line = self._line(agent)
+        if line.stopped():
+            raise Refused(line.stopped(), 423)
         if agent in self.busy:
             raise Refused("It's being set up already.", 409)
         if line.ask:
@@ -733,7 +745,7 @@ class Desk:
         return {"onto": git(root, "branch", "--show-current").strip(), "source": str(root), "name": name, "copy": str(to), "branch": f"{agent}/work-{stamp}", "base": git(to, "rev-parse", "HEAD").strip(),
                 "remote": remote if remote and not Path(remote).exists() else ""}
 
-    def stop(self, agent):
+    def stop(self, agent, note="You stopped it.", who=OPERATOR):
         """At once: the program and all it started, whatever waits for an OK, and the requests it hadn't finished."""
         line = self._line(agent)
         was = self.on(agent)
@@ -750,11 +762,11 @@ class Desk:
         for a in st.asks(agent):
             if a["work"] == "1":
                 try:
-                    st.move(a["seq"], agent, "dropped", "You stopped it.", ("waiting", "seen", "working", "stuck"))
+                    st.move(a["seq"], agent, "dropped", note, ("waiting", "seen", "working", "stuck"))
                 except Refused:
                     pass
         if was:
-            self.log(agent, "off", "")
+            self.log(agent, "off", "" if who == OPERATOR else note, who=who)
         self.tell(agent)
         return self.status(agent)
 
@@ -922,7 +934,7 @@ class Desk:
             if r.get("head") != head or reader == author:
                 return
             self._save(author, reviews={"head": head, "by": {**r.get("by", {}), reader: verdict or "unclear"}})
-        self.log(author, "review", f"{reader}: {verdict or 'no clear answer'}")
+        self.log(author, "review", f"{reader}: {verdict or 'no clear answer'}", self.readers[reader].ask if reader in self.readers else None, who=reader)
         if self.reviews(author, head)["enough"] and head != self.about(author).get("pushed"):
             label = self.hub.cfg.agents[author].get("label") or author.title()
             st.post(HUB, [OPERATOR], f"**{label}’s branch is approved:** {self.about(author)['branch']}\nYou can push it on the Code page, and then merge it on GitHub.", door="work")

@@ -42,7 +42,7 @@ git(src, "commit", "-q", "-m", "start")
 (home / "private.txt").write_text("PRIVATE-WORDS")
 off = {n: {"live": {"enabled": False}} for n in ("claude", "gemini", "grok")}
 off[agent]["live"]["env"] = {"ANTHROPIC_BASE_URL": url, "ANTHROPIC_API_KEY": "sk-ant-api03-stand-in", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1"}
-hub = Hub(Config(tempfile.mkdtemp(dir=tmp.name), {"agents": off}))
+hub = Hub(Config(tempfile.mkdtemp(dir=tmp.name), {"agents": off, "breaker": {"refused": 99, "denied": 99}}))
 hub.cfg.values["port"] = hub.start(0)
 st, desk = hub.store, hub.work
 copy = Path(desk.turn_on(agent, str(src))["copy"])

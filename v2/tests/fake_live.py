@@ -55,6 +55,10 @@ def words(prompt):
         time.sleep(20)
     if "PINGPONG" in last:
         return f"{mode} says: ", "PINGPONG @" + ("grok" if mode == "claude" else "claude")
+    if "TURNS" in last:                                 # like PINGPONG, with something new each time
+        return f"{mode} says: ", f"TURNS {os.urandom(40).hex()} @" + ("grok" if mode == "claude" else "claude")
+    if "FAILS" in last:
+        return "", "FAILS"
     if "SAYS " in last:
         return f"{mode} says: ", last.split("SAYS ")[1].split("\n")[0]
     if prompt.startswith("Rewrite the message"):
@@ -114,6 +118,9 @@ if mode == "claude":
             time.sleep(2)
         a, b = words(json.loads(line)["message"]["content"])
         steps(json.loads(line)["message"]["content"], ask)
+        if "FAILS" in line.rsplit("<message", 1)[-1]:
+            say({"type": "result", "subtype": "success", "is_error": True, "result": "It broke in C:\\Users\\someone\\x with password=hunter2hunter2"})
+            continue
         if "LIMIT" in line:
             say({"type": "result", "subtype": "success", "is_error": True, "result": "You’ve hit your session limit"})
             continue

@@ -2,7 +2,7 @@
 {
 const $ = id => document.getElementById(id);
 const S = {agents: new Map(), msgs: new Map(), asks: new Map(), pages: [], projects: [], me: 'you', label: 'You', view: 'talk',
-  to: new Set(), re: null, only: '', who: '', q: '', found: null, newer: 0, page: null, bridge: '', waiting: [], files: [], where: '', setup: null, writing: new Map(), began: 0, wanted: new Set(), work: new Map(), own: '', phone: {}};
+  to: new Set(), re: null, only: '', who: '', q: '', found: null, newer: 0, page: null, bridge: '', waiting: [], files: [], where: '', setup: null, writing: new Map(), began: 0, wanted: new Set(), work: new Map(), own: '', phone: {}, breaker: {agents: {}, held: {}, rules: [], always: []}, log: null, logGroup: ''};
 const OPEN = ['waiting', 'seen', 'working', 'stuck'];
 
 /* ---- small helpers ---- */
@@ -97,12 +97,13 @@ function holdup(a) {
   const btn = (text, fn) => h('button.fix', {type: 'button', onclick: async e => { const b = e.target; b.disabled = true; oops(); try { await fn(b); } catch (err) { oops(err); } b.disabled = false; }}, text);
   const again = (text, seat) => btn(text, () => { S.wanted.add(a.seq); return api('POST', `/api/requests/${a.seq}/any`, {agent: a.agent, seat}); });
   const any = () => again(`Let any ${n} answer`), details = () => btn('Copy details', async b => copy((await api('GET', `/api/details?agent=${a.agent}`)).text, b));
+  if (S.breaker.all || S.breaker.agents[a.agent]) return ['Lairiat has stopped it. Reset it at the top of this page first.'];
   const sessions = () => seatsOf(a.agent).slice(0, 2).map(s => again(`Give it to your open session ${s.name}`, s.name));
   if (a.state === 'stuck') return line ? [again('Try again'), details()] : [again('Try again')];
   if (a.state === 'working') return line && a.taker && !['live', 'work'].includes(a.taker) ? [`Your open ${n} session ${a.taker} took it, and may be waiting for an OK in its own window.`, line.on ? again('Answer it here instead') : null] : null;
   const w = a.work && S.work.get(a.agent);
   if (w && !w.on) return [`Work mode is off for ${n}.`, btn('See Code', async () => show('code')), btn('Drop', () => api('POST', `/api/requests/${a.seq}/drop`, {agent: a.agent}))];
-  if (a.created < S.began && ['ready', 'answering', 'starting'].includes((w || line)?.state) && !a.seat && !S.wanted.has(a.seq)) return ['Sent before Lairiat last started, so it’s on hold.', again('Answer it now'), btn('Drop', () => api('POST', `/api/requests/${a.seq}/drop`, {agent: a.agent}))];
+  if (a.created < Math.max(S.began, S.breaker.held.all || 0, S.breaker.held[a.agent] || 0) && ['ready', 'answering', 'starting'].includes((w || line)?.state) && !a.seat && !S.wanted.has(a.seq)) return ['Sent before Lairiat last started or was reset, so it’s on hold.', again('Answer it now'), btn('Drop', () => api('POST', `/api/requests/${a.seq}/drop`, {agent: a.agent}))];
   if (a.seat) { const s = seatsOf(a.agent).find(s => s.name === a.seat); return s?.live ? null : [s ? `${a.seat} is busy or idle, and looks here when it finishes its turn.` : `No open ${n} session is called ${a.seat}.`, any()]; }
   if (w) return {starting: [`Opening ${n} in its own copy.`], paused: ['Replies are paused.', btn('Resume', () => api('POST', '/api/settings', {paused: false}))], missing: [`${n}’s program isn’t installed here.`],
     signin: [`${n} needs you to sign in once.`], failed: [`${n} couldn’t start work: ${w.why}`, again('Try again')]}[w.state] || (w.ask ? [`${n} is on other work first.`] : null);
@@ -159,7 +160,7 @@ function msgNode(m) {
   const re = m.reply_to && S.msgs.get(m.reply_to), text = rich(m.body), asks = asksOf(m.seq);
   const n = h('article.msg', {id: `m${m.seq}`, 'data-day': dayKey(m.at)}, loop(m.sender), h('div', {},
     h('div.who', {}, h('strong', {}, fromName(m)), m.targets.length ? h('span', {}, `to ${toNames(m)}`) : null,
-      m.audience && m.audience !== '*' ? h('span', {title: 'The other agents can’t read this'}, 'private') : null, m.project ? h('span', {}, m.project) : null, m.door === 'carried' ? h('span', {}, 'pasted in by hand') : null, m.took ? speed(fair(m.took)) : null,
+      m.audience && m.audience !== '*' && m.sender !== 'hub' ? h('span', {title: 'The other agents can’t read this'}, 'private') : null, m.project ? h('span', {}, m.project) : null, m.door === 'carried' ? h('span', {}, 'pasted in by hand') : null, m.took ? speed(fair(m.took)) : null,
       m.door === 'import' ? h('span', {}, 'from the old log') : null,
       h('time.at', {datetime: new Date(m.at).toISOString(), title: `Message ${m.seq}, ${new Date(m.at).toLocaleString()}`}, clock(m.at))),
     m.reply_to ? h('button.re', {type: 'button', onclick: () => jump(m.reply_to)}, re ? `Re: ${short(re.body)}` : `Re: message ${m.reply_to}`) : null,
@@ -312,7 +313,7 @@ const busy = a => a.running || a.line?.state === 'answering' || [...S.asks.value
 const mood = a => busy(a) ? 'busy' : a.line?.state === 'ready' || live(a) ? 'live' : '';
 function condition(a) {
   const l = a.line, open = seatsOf(a.name).length;
-  if (l && l.state !== 'off') return {missing: open ? 'Open, can’t answer live' : 'Not installed', starting: 'Opening', ready: 'Ready', answering: 'Answering', signin: 'Needs you to sign in', failed: 'Couldn’t start', paused: 'Paused'}[l.state];
+  if (l && l.state !== 'off') return {missing: open ? 'Open, can’t answer live' : 'Not installed', starting: 'Opening', ready: 'Ready', answering: 'Answering', signin: 'Needs you to sign in', failed: 'Couldn’t start', paused: 'Paused', tripped: 'Stopped'}[l.state];
   if (l) return open ? 'Live replies off' : 'Off';
   return busy(a) ? 'Working' : a.live ? 'Listening' : live(a) ? 'Connected' : a.wake ? (S.paused ? 'Asleep, wake-ups paused' : 'Asleep, wakes when asked') : 'Asleep';
 }
@@ -548,7 +549,7 @@ function drawCode() {
     const where = h('input', {value: w.source || S.own, 'aria-label': `Project folder for ${n}`, placeholder: 'The whole path of a project’s folder'});
     const on = async (path, fresh) => { say.textContent = ''; try { await api('POST', '/api/work/on', {agent: a, path, fresh}); } catch (e) { say.textContent = e.message; box.checked = S.work.get(a).on; } };
     box.addEventListener('change', () => box.checked ? on(where.value.trim(), false) : api('POST', '/api/work/stop', {agent: a}).catch(e => { say.textContent = e.message; }));
-    const state = w.busy ? 'Making its copy' : !w.on ? 'Off' : w.ask ? w.doing || 'Working' : {starting: 'Opening', signin: 'Needs you to sign in', failed: `Couldn’t start: ${w.why}`, missing: 'Its program isn’t installed here', paused: 'Paused'}[w.state] || 'Ready';
+    const state = w.busy ? 'Making its copy' : !w.on ? 'Off' : w.ask ? w.doing || 'Working' : {starting: 'Opening', signin: 'Needs you to sign in', failed: `Couldn’t start: ${w.why}`, missing: 'Its program isn’t installed here', paused: 'Paused', tripped: 'Stopped'}[w.state] || 'Ready';
     return h('div.crewcard', {'data-agent': a}, loop(a, w.ask ? 'busy' : w.on ? 'live' : ''), h('div', {}, h('h3', {}, n), h('p', {}, state),
       w.on ? h('p', {}, 'Works on ', h('code', {}, w.branch), ` of ${w.name}, in `, h('code', {}, w.copy)) : null),
       h('label.switch', {}, box, h('i'), 'Work mode'), say,
@@ -590,7 +591,7 @@ function press(text, fn, go) {      // a button that says under itself when its 
   }}, text); return b;
 }
 function unfold(text, load) {        // fetches what is inside the first time it's opened
-  return h('details', {ontoggle: async e => { const d = e.target; if (!d.open || d.dataset.had) return; d.dataset.had = 1; try { d.append(...await load()); } catch (x) { delete d.dataset.had; d.append(h('p.bad', {}, x.message)); } }}, h('summary', {}, text));
+  return h('details', {ontoggle: async e => { const d = e.target; if (!d.open || d.dataset.had) return; d.dataset.had = 1; try { d.append(...(await load()).filter(x => x != null)); } catch (x) { delete d.dataset.had; d.append(h('p.bad', {}, x.message)); } }}, h('summary', {}, text));
 }
 function waitCard(w) {
   const now = S.pages.find(p => p.path === w.path), n = label(w.by), file = w.kind === 'file';
@@ -652,9 +653,9 @@ function drawMemory() {
 function show(v) {
   document.body.classList.toggle('you', v === 'side'); S.view = v;
   for (const b of $('tabs').children) b.setAttribute('aria-selected', b.getAttribute('aria-controls') === v);
-  if (v !== 'side') for (const s of ['talk', 'work', 'code', 'memory', 'agents']) $(s).hidden = s !== v;
+  if (v !== 'side') for (const s of ['talk', 'work', 'code', 'memory', 'history', 'agents']) $(s).hidden = s !== v;
   if (v === 'talk' && S.newer) toEnd();
-  ({work: drawWork, code: drawCode, memory: () => { drawMemory(); loadFiles().then(() => S.view === 'memory' && !S.edit && drawMemory()); }, agents: drawAgents}[v] || (() => {}))();
+  ({work: drawWork, code: drawCode, memory: () => { drawMemory(); loadFiles().then(() => S.view === 'memory' && !S.edit && drawMemory()); }, history: openLog, agents: drawAgents}[v] || (() => {}))();
 }
 let later = 0;
 function settle() {      // several events in one instant cost one redraw
@@ -681,6 +682,9 @@ const HEAR = {
     if (S.view === 'code') { if (still && line && t.work.ask) line.textContent = t.work.doing || 'Working'; else if (!$('code').contains(document.activeElement?.matches('input:not([type=checkbox])') ? document.activeElement : null)) drawCode(); } },
   setup: async () => { await loadSetup(); drawSetup(); settle(); },
   memory: loadMemory, files: loadMemory,
+  breaker: b => { const was = S.breaker; S.breaker = b; drawTripped(); settle(); if (S.view === 'history') drawLimits(); for (const q of S.asks.values()) if (q.state === 'waiting') redrawMsg(q.seq);
+    const t = b.all && !was.all ? b.all : Object.entries(b.agents).find(([n]) => !was.agents[n])?.[1]; if (t && t.by !== S.me) nudgeStop(t); },
+  log: e => { if (S.log && !S.logGroup) { S.log.unshift(e); if (S.view === 'history') { const l = $('entries'); l?.querySelector('.none')?.remove(); l?.prepend(entry(e)); } } },
   phone: p => { S.phone = p; if (S.view === 'agents') $('phone')?.replaceWith(phoneBox()); },
   setting: s => { if (s.k === 'paused') { S.paused = $('pause').checked = s.v; settle(); for (const q of S.asks.values()) if (q.state === 'waiting') redrawMsg(q.seq); } },
   reload: () => start(),
@@ -695,13 +699,62 @@ function nudgeOk(a, c) {
     const n = new Notification(`${label(a)} wants to run a command`, {body: short(c.command, 140), tag: `ok${c.id}`}); n.onclick = () => { window.focus(); show('code'); };
   }
 }
+function nudgeStop(t) {
+  if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+    const n = new Notification('Lairiat stopped the agents', {body: short(t.why, 140), tag: `stop${t.at}`}); n.onclick = () => { window.focus(); show('history'); };
+  }
+}
+
+/* ---- the breaker and the log ---- */
+function drawTripped() {
+  const b = S.breaker, rows = b.all ? [['', b.all]] : Object.entries(b.agents);
+  $('tripped').hidden = !rows.length; $('halt').hidden = !!b.all;
+  $('tripped').replaceChildren(...rows.map(([a, t]) => h('div', {}, h('p', {}, h('b', {}, `${a ? `${label(a)} is` : 'All agents are'} stopped since ${clock(t.at)}. `), t.why, ` ${a ? 'It stays' : 'They stay'} stopped until you reset ${a ? 'it' : 'them'}.`),
+    h('div.row', {}, press('See the log', async () => { S.logGroup = ''; show('history'); }), twice('Reset', 'Press again to reset', () => api('POST', '/api/breaker/reset', {agent: a}))))));
+}
+const LOGS = [['', 'Everything'], ['answers', 'Answers'], ['agents', 'Between agents'], ['commands', 'Commands'], ['yours', 'What you did'], ['trouble', 'Trouble']];
+const whose = n => n === 'titan' ? 'Titan' : label(n);
+function entry(e) {
+  const m = e.more, who = e.agent ? whose(e.agent) : whose(e.who), times = m.total != null ? `first words in ${secs(m.first ?? m.total)}, done in ${secs(m.total)}` : '';
+  const head = {answered: `${who} answered ${m.asker ? label(m.asker) : ''}`, failed: `${who} failed`, 'cut short': `${who} was cut short`, 'cleaned up': 'Titan cleaned up a message', 'not started': `${who} couldn’t start`, called: `${whose(e.who)} called ${label(e.agent)}`,
+    'waits for you': 'The agents wait for you', limit: `${who} reached a limit`, allowed: `You allowed ${who} a command`, 'not allowed': `You didn’t allow ${who} a command`, 'no answer': `${who}’s command got no answer`, refused: `${who} was refused`, 'went past': `${who} didn’t ask first`,
+    on: `Work mode on for ${who}`, off: `Work mode off for ${who}`, pushed: `You pushed ${who}’s branch`, review: `${whose(e.who)} reviewed ${label(e.agent)}’s branch`, 'review asked': `Reviews asked for ${who}’s branch`, checked: `Check of ${who}’s branch`, 'not committed': `${who}’s changes weren’t committed`, trouble: `Trouble with ${who}’s copy`,
+    setting: `You changed a setting${e.agent ? ` for ${label(e.agent)}` : ''}`, stopped: `You stopped ${who}`, shared: e.who === S.me ? 'You settled a shared note' : `${whose(e.who)} shared something`, test: `You tested ${who}`, tripped: e.who === S.me ? 'You stopped all agents' : `Lairiat stopped ${e.agent ? label(e.agent) : 'all agents'}`, reset: `You reset ${e.agent ? label(e.agent) : 'all agents'}`, started: 'Lairiat started', closed: 'Lairiat closed'}[e.what] || e.what;
+  const facts = [m.model && ['Model', modelName(m.model)], m.options && ['Started with', m.options], m.program && ['Program', m.program], m.given?.length && ['Was given', `message${m.given.length > 1 ? 's' : ''} ${m.given.join(', ')}`], m.used?.length && ['Used', m.used.join(', ')], m.line && ['In', {live: 'chat', work: 'work mode', review: 'a review', titan: 'Titan', wake: 'a wake-up', session: `an open session${m.session ? `, ${m.session}` : ''}`}[m.line] || m.line], m.entry && ['Because of', `entry ${m.entry}`]].filter(Boolean);
+  const bad = ['failed', 'not started', 'refused', 'went past', 'tripped', 'limit', 'trouble', 'not committed'].includes(e.what), to = e.more.answer || e.seq;
+  return h('li', {}, h('div', {}, h(bad ? 'b.bad' : 'b', {}, head.trim()), ' ', h('span', {}, `${when(e.at)} · entry ${e.id}${e.private ? ' · private' : ''}${times ? ` · ${times}` : ''}`), to ? h('button.quiet', {type: 'button', onclick: () => { show('talk'); jump(to); }}, 'Open the message') : null),
+    e.text ? (['allowed', 'not allowed', 'no answer'].includes(e.what) ? h('code', {}, reveal(e.text)) : h('p', {}, reveal(e.text))) : null,
+    facts.length ? h('details', {}, h('summary', {}, 'More'), facts.map(([k, v]) => h('p', {}, h('b', {}, `${k}: `), reveal(String(v))))) : null);
+}
+const askLog = before => api('GET', `/api/log?limit=100${S.logGroup ? `&group=${S.logGroup}` : ''}${before ? `&before=${before}` : ''}`);
+async function openLog() {
+  try { S.log = (await askLog()).entries; } catch (e) { S.log = null; return $('history').replaceChildren(h('h2', {}, 'Log'), h('p.bad', {role: 'alert'}, e.message)); }
+  if (S.view === 'history') drawLog();
+}
+function drawLog() {
+  const list = h('ul', {id: 'entries'}, S.log.length ? S.log.map(entry) : h('li.none', {}, 'Nothing here yet.')), say = h('p', {role: 'status'});
+  const more = press('Load older entries', async b => { const d = (await askLog(S.log.at(-1).id)).entries; S.log.push(...d); list.append(...d.map(entry)); b.hidden = d.length < 100; }); more.hidden = S.log.length < 100;
+  $('history').replaceChildren(h('h2', {}, 'Log'), h('p', {}, 'Every answer, call between agents, command, setting and stop. What was said stays under Talk. Agents can’t read this, and nobody can change an entry here.'),
+    h('div.row', {}, LOGS.map(([k, t]) => h('button', {type: 'button', 'aria-pressed': S.logGroup === k, onclick: () => { S.logGroup = k; openLog(); }}, t))), list, h('div.row', {}, more),
+    h('div.row', {}, press('Check the log', async () => { const d = await api('GET', '/api/log/check'); say.className = d.ok ? '' : 'bad'; say.textContent = d.ok ? `All ${d.count} entries are as they were written.` : `${d.why} Something outside Lairiat changed the log.`; }),
+      h('a', {href: '/api/log/export', download: ''}, 'Save a copy')), say, h('p.none', {}, 'A copy opens in a spreadsheet. It holds no messages, keys or sign-ins, and says nothing about private ones but that they were there.'), h('div', {id: 'limits'}));
+  drawLimits();
+}
+function drawLimits() {
+  const b = S.breaker, box = $('limits'); if (!box || box.contains(document.activeElement) && document.activeElement.matches('input')) return;
+  const say = h('p.bad', {role: 'alert'}), rows = b.rules.map(r => { const i = h('input', {type: 'number', min: 1, max: 999, value: r.limit, 'aria-label': r.text});
+    i.addEventListener('change', async () => { say.textContent = ''; try { await api('POST', '/api/breaker/limits', {limits: {[r.name]: Number(i.value)}}); i.blur(); } catch (e) { say.textContent = e.message; i.value = r.limit; } });
+    return h('li', {}, h('label', {}, i, h('span', {}, r.text, h('small', {}, `Stops ${r.all ? 'all agents' : 'that agent'}. Usually ${r.usual}.`)))); });
+  box.replaceChildren(h('h2', {}, 'When Lairiat stops the agents by itself'), h('p', {}, 'They stay stopped until you press Reset, also after a restart. Nothing starts by itself after that: what was waiting goes on when you say so, and work mode stays off.'), h('ul', {}, rows), say,
+    h('p', {}, 'These stop all agents every time:'), h('ul.found', {}, b.always.map(t => h('li', {}, t))));
+}
 let es;
 async function start() {
   let d;
   try { d = await api('GET', '/api/bootstrap'); } catch (e) { link(e.message, true); return void setTimeout(start, 2000); }
   S.agents = new Map(d.agents.map(a => [a.name, a])); S.msgs = new Map(d.messages.map(m => [m.seq, m]));
   S.asks = new Map(d.requests.map(a => [`${a.seq}:${a.agent}`, a])); S.pages = d.memory; S.waiting = d.waiting; S.me = d.me; S.label = d.operator_label; S.paused = $('pause').checked = d.paused; S.bridge = d.bridge;
-  S.work = new Map(Object.entries(d.work || {})); S.own = d.own_code || ''; S.phone = d.phone || {};
+  S.work = new Map(Object.entries(d.work || {})); S.own = d.own_code || ''; S.phone = d.phone || {}; S.breaker = d.breaker || S.breaker; drawTripped();
   S.began = d.began; S.wanted = new Set(d.wanted); S.writing = new Map((d.writing || []).map(t => [`w${t.seq}-${t.agent}`, t.text]));
   S.projects = [...new Set([...d.projects, ...d.messages.map(m => m.project)].filter(Boolean))];
   if (!S.ready) {
@@ -737,6 +790,8 @@ $('find').addEventListener('input', () => { clearTimeout(wait); wait = setTimeou
   try { const r = q ? (await api('GET', `/api/messages?limit=200&q=${encodeURIComponent(q)}`)).messages : null; if (q === S.q) { S.found = r; drawFeed(); } } catch (e) { oops(e); }
 }, 150); });
 $('pause').addEventListener('change', async e => { try { await api('POST', '/api/settings', {paused: e.target.checked}); } catch (x) { e.target.checked = !e.target.checked; oops(x); } });
+$('halt').addEventListener('click', async e => { const b = e.target; if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Press again to stop all'; return void setTimeout(() => { delete b.dataset.sure; b.textContent = 'Stop everything'; }, 4000); }
+  delete b.dataset.sure; b.textContent = 'Stop everything'; try { await api('POST', '/api/breaker/stop', {}); } catch (x) { show('talk'); oops(x); } });
 $('tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) show(b.getAttribute('aria-controls')); });
 document.addEventListener('keydown', e => {
   if (e.target.matches('input,textarea,select') || e.ctrlKey || e.metaKey || e.altKey) return;

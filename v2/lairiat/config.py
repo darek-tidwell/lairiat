@@ -28,6 +28,7 @@ DEFAULTS = {
     "max_attempts": 3,
     "max_hops": 6,                   # agent-to-agent requests in a row before the hub asks the human
     "talk_turns": 6,                 # how often agents may call each other by name before they wait for the person
+    "breaker": {},                   # your own limits for when Lairiat stops the agents by itself. See breaker.py for the usual ones
     "agents": {
         # kind: how live.py talks to the program. mode: fast (a light model, or low effort) or full (the latest Opus for Claude, and the
         # others' own settings). "fast" and "full" can also be lists of options for the program, such as ["--model", "sonnet"].
@@ -140,6 +141,15 @@ class Config:
     def bridge(self):
         b = self.values.get("bridge_dir")
         return Path(b).expanduser() if b else self.data / "bridge"
+
+    def save(self, key, value):
+        """Keep one setting of the whole hub in config.json."""
+        with SAVING:
+            user = json.loads(self.path.read_text(encoding="utf-8-sig")) if self.path.exists() else {}
+            user[key] = value
+            if not atomic_write(self.path, json.dumps(user, indent=2) + "\n"):
+                raise OSError("config.json is open in another program")
+            self.values[key] = value
 
     def save_agent(self, agent, part, key, value):
         """Keep one setting of one agent in config.json, and leave the rest of that file as the person wrote it."""

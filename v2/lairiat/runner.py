@@ -44,6 +44,11 @@ class Runner:
         return {"wake": bool(w.get("enabled")), "program": exe, "found": bool(exe and which(exe)),
                 "running": name in self.busy, "last_run": self.last.get(name)}
 
+    def end(self, name):
+        p = self.busy.get(name)
+        if p:
+            kill(p)
+
     def set_enabled(self, name, on):
         if not self.wake(name).get("argv"):
             raise Refused(f"{name} has no command to start. Add one in config.json.")
@@ -51,6 +56,7 @@ class Runner:
             self.hub.cfg.save_agent(name, "wake", "enabled", bool(on))
         except (OSError, ValueError) as e:
             raise Refused(f"Couldn't save that: {e}", 500)
+        self.hub.store.log.add("setting", OPERATOR, name, text=f"Wake when asked {'on' if on else 'off'}")
         self._tell(name)
 
     def _tell(self, name):
@@ -79,10 +85,12 @@ class Runner:
             return False
         now = int(time.time() * 1000)
         for name in self.hub.cfg.agents:
+            if st.halted(name):
+                continue
             w = self.wake(name)
             if not w.get("enabled") or not w.get("argv") or name in self.hub.live.lines or name in self.busy or st.presence[name]["waiting"] > 0:
                 continue
-            waiting = [a for a in st.asks(name, seat="") if a["state"] == "waiting" and not a["work"]]      # not those for one open session
+            waiting = [a for a in st.asks(name, seat="") if a["state"] == "waiting" and not a["work"] and (a["created"] >= self.hub.breaker.held(name) or a["seq"] in self.hub.live.wanted)]      # not those for one open session
             due = [a for a in waiting if now - a["created"] >= GRACE_SECONDS * 1000]
             if not due:
                 soon = soon or bool(waiting)
@@ -119,6 +127,10 @@ class Runner:
             with self.lock:
                 self.busy.pop(name, None)
             if not st.closed:
+                if st.halted(name):
+                    st.log.add("cut short", name, name, ask["seq"], "Lairiat's breaker stopped it.", line="wake")
+                else:
+                    st.log.add("answered" if ok else "failed", name, name, ask["seq"], "" if ok else note, line="wake", asker=ask["sender"], total=int((time.time() - began) * 1000))
                 if not ok:
                     st.session(name, "")                # a lost or damaged session must not fail every later try
                     try:

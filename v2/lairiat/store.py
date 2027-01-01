@@ -100,8 +100,10 @@ class Store:
         self.taken = set()          # agents whose live line is up: it takes the requests that name no session
         self.writing = {}           # (seq, agent) -> the answer so far, for the screen only
         self.closed = False
+        self.halted = lambda agent: ""                  # the breaker's word on whether an agent may do anything now
+        from .journal import Journal
         from .notes import Notes
-        self.notes = Notes(self)
+        self.notes, self.log = Notes(self), Journal(self)
 
     def fill_audience(self):
         """For messages from before this was kept, and for a log that was brought in."""
@@ -131,6 +133,12 @@ class Store:
         sql, args = self._sees((who, seat))
         with self.cond:
             return bool(self.db.execute(f"SELECT 1 FROM messages WHERE seq=? AND {sql}", (seq, *args)).fetchone())
+
+    def private(self, seq):
+        """Whether a message was for some agents only."""
+        with self.cond:
+            r = self.db.execute("SELECT audience FROM messages WHERE seq=?", (seq,)).fetchone()
+        return bool(r) and r["audience"] != "*"
 
     def for_all(self, m):
         """Whether every agent may read it."""
@@ -199,6 +207,8 @@ class Store:
         everyone = [OPERATOR] + self.agents
         if sender not in everyone + [HUB]:
             raise Refused(f"Unknown sender {sender!r}.", 403)
+        if sender in self.agents and door != "carried" and self.halted(sender):
+            raise Refused(self.halted(sender), 423)
         targets, seats = [], {}
         for t in ([to] if isinstance(to, str) else (to or [])):
             for name in str(t).split(","):
@@ -237,7 +247,7 @@ class Store:
                 hops = parent["hops"] + 1
             asks_agents = [t for t in targets if t != OPERATOR]
             if kind == "ask" and sender != OPERATOR and asks_agents and hops >= self.max_hops:
-                raise Refused(f"Agents have passed this around {hops} times. Ask {OPERATOR!r} before going on.", 409)
+                raise Refused(f"Agents have passed this around {hops} times. Ask {OPERATOR!r} before going on.", 409, {"limit": True})
             at = now_ms()
             thread = parent["thread"] if parent else None
             one = {a: f"{a}/{x}" for a, x in seats.items()}
@@ -259,7 +269,7 @@ class Store:
             seq = cur.lastrowid
             if parent is None:
                 self.db.execute("UPDATE messages SET thread=? WHERE seq=?", (seq, seq))
-            changed = []
+            changed, by_session = [], False
             if kind == "ask":
                 for t in targets:
                     self.db.execute("INSERT INTO asks(seq,agent,state,created,seat,work) VALUES(?,?,'waiting',?,?,?)",
@@ -277,10 +287,15 @@ class Store:
                                     (at, parent["seq"], sender))
                     self.writing.pop((parent["seq"], sender), None)
                     changed.append(self._ask(parent["seq"], sender))
+                    by_session = sender in self.agents and door not in ("live", "work", "review", "wake")
             msg = self._msg(self.db.execute("SELECT * FROM messages WHERE seq=?", (seq,)).fetchone())
             self._emit("message", msg)
             for a in changed:
                 self._emit("ask", a)
+        if by_session:                                   # the hub's own lines write down more than this
+            self.log.add("answered", sender, sender, parent["seq"], line="carried over by hand" if door == "carried" else "session", session=seat, answer=msg["seq"], asker=parent["sender"])
+        for t in called if kind != "ask" else asks_agents if sender in self.agents else []:
+            self.log.add("called", sender, t, msg["seq"])
         if held:
             self._hold(msg, held)
         return msg
@@ -302,6 +317,7 @@ class Store:
             m = self.post(HUB, [OPERATOR], f"**The agents are waiting for you.** They have answered each other {self.talk_turns} times since your last message here. "
                           f"{msg['sender'].title()} wants to hear from {' and '.join(a.title() for a in agents)} next.", kind="ask", reply_to=msg["seq"], options=[GO_ON, "Leave it there"], door="talk")
             self.setting(f"held {msg['thread']}", {**h, "ask": m["seq"]}, tell=False)
+            self.log.add("waits for you", HUB, msg["sender"], msg["seq"], f"After {self.talk_turns} turns between the agents.")
 
     def _person_spoke(self, thread, reply_to, body):
         """A word from the person starts the count again. Returns what may go on now: [(message, agent)]."""
@@ -377,6 +393,8 @@ class Store:
                 raise Refused(f"{agent} was not asked anything in message {seq}.", 404)
             if only_from and a["state"] not in only_from:
                 raise Refused(f"That request is already {a['state']}.", 409, {"ask": a})
+            if state in ("seen", "working") and self.halted(agent):
+                raise Refused(self.halted(agent), 423)
             t = now_ms()
             if state == "waiting":
                 self.db.execute("UPDATE asks SET state='waiting',lease_until=NULL,closed=NULL,note=? WHERE seq=? AND agent=?",
@@ -473,7 +491,7 @@ class Store:
                         seat = s["name"]                 # it may be renamed while it waits
                     rows = self.db.execute(
                         f"SELECT seq FROM asks WHERE agent=? AND state IN ({marks}) AND work='' AND (seat=? OR (seat='' AND ?)) ORDER BY seq LIMIT 20",
-                        (agent, *states, seat or "-", agent not in self.taken)).fetchall()
+                        (agent, *states, seat or "-", agent not in self.taken)).fetchall() if not self.halted(agent) else []
                     if rows:
                         for r in rows:
                             self.move(r["seq"], agent, "working" if claim else "seen", by=seat or how or "session")

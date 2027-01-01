@@ -51,6 +51,7 @@ class Phone:
             p["on"] = bool(on)
             self.told |= set(self.waiting())    # only what comes from now on
         self.hub.store.setting("phone", p, tell=False)
+        self.hub.store.log.add("setting", OPERATOR, text="Phone alerts: a new code" if fresh else f"Phone alerts {'on' if p.get('on') else 'off'}")
         self._say()
         return self.status()
 
@@ -59,6 +60,8 @@ class Phone:
         hub = self.hub
         now = {f"ask {a['seq']}" for a in hub.store.asks(OPERATOR) if a["state"] in OPEN and a["created"] >= self.began}
         now |= {f"ok {i}" for i in list(hub.work.waiting)}
+        b = hub.breaker.state
+        now |= {f"stopped {t['at']}" for t in [b["all"], *b["agents"].values()] if t and t["at"] >= self.began and t["by"] != OPERATOR}
         for agent in hub.work.lines:
             w = hub.work.about(agent)
             r = w.get("reviews") or {}

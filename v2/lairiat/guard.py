@@ -73,6 +73,20 @@ def secret(text):
     return ""
 
 
+def scrub(text):
+    """The same text with anything that looks like a key, a password or a card number taken out."""
+    gone = "[left out]"
+    for _, rx in SECRETS:
+        text = re.sub(rx, gone, text)
+    text = re.sub(r"(?i)(--?(?:password|passwd|pass|token|api-?key|key|secret)[= ]+|\bbearer +)(?:\"[^\"]*\"|'[^']*'|[^\s\"']+)", r"\1" + gone, text)
+    text = re.sub(r"(://[^\s/:@]+:)[^\s/@]+@", r"\1" + gone + "@", text)
+
+    def card(m):
+        digits = re.sub(r"\D", "", m.group())
+        return gone if digits[0] in "3456" and len(set(digits)) > 1 and luhn(digits) else m.group()
+    return re.sub(r"(?<![\d.-])(?:\d[ -]?){12,18}\d(?![\d.-])", card, text)
+
+
 def order(text):
     """Why this should wait for the person, or nothing."""
     if hidden(text):

@@ -157,17 +157,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if method == "PUT" and path.startswith("/api/files/"):
                 return self._upload(who, path[11:])
             body = self._body() if method != "GET" else {}
+            if method != "GET" and path not in ("/api/beat", "/api/leave", "/api/name") and who != OPERATOR and self.server.hub.store.halted(who):
+                raise Refused(self.server.hub.store.halted(who), 423)
             for m, rx, fn in ROUTES:
                 hit = m == method and re.fullmatch(rx, path)
                 if hit:
                     return fn(self, who, q, body, *hit.groups())
             self._send(404, {"error": "No such call."})
         except Refused as e:
+            self._note_refusal(e)
             self._send(e.status, {"error": str(e), **e.extra})
         except (ConnectionError, TimeoutError):
             self.close_connection = True
         except (ValueError, TypeError) as e:
             self._send(400, {"error": f"Bad value: {e}"})
+
+    def _note_refusal(self, e):
+        """An agent that reached for something that is the person's alone, or ran into a limit, leaves a trace."""
+        who = self._who()
+        if who and who != OPERATOR and (e.status == 403 or e.extra.get("limit")):
+            self.server.hub.store.log.add("limit" if e.extra.get("limit") else "refused", HUB, who, self._live_on(who), f"{self.command} {urlparse(self.path).path[:80]}: {e}")
 
     def _static(self, path):
         name = "index.html" if path in ("/", "") else path.lstrip("/")
@@ -222,7 +231,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif fresh:
                 last = fresh[-1][0]
                 out = "".join(f"id: {st.epoch}.{t}\nevent: {k}\ndata: {json.dumps(d, ensure_ascii=False)}\n\n" for t, k, d in fresh
-                              if (who == OPERATOR or k not in ("work", "phone")) and (k not in ("message", "ask", "typing") or st.may_read(who, seat, d["seq"]))) or ": still here\n\n"
+                              if (who == OPERATOR or k not in ("work", "phone", "log", "breaker")) and (k not in ("message", "ask", "typing") or st.may_read(who, seat, d["seq"]))) or ": still here\n\n"
             else:
                 out = ": still here\n\n"
             self.wfile.write(out.encode("utf-8"))
@@ -290,6 +299,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         line = self.server.hub.live.lines.get(str(body.get("agent") or ""))
         if not line:
             raise Refused("No such agent.", 404)
+        if self.server.hub.store.halted(""):
+            raise Refused(self.server.hub.store.halted(""), 423)
+        self.server.hub.store.log.add("test", OPERATOR, line.agent, text="You tested its program.")
         line.check()
         self._send(200, {"ok": True})
 
@@ -319,9 +331,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         only = ("waiting", "seen") if state == "working" else ("waiting", "seen", "working", "stuck")
         if state == "working" and body.get("renew"):
             only = ("working",)
-        a = self.server.hub.store.move(int(seq), agent, state, str(body.get("note") or ""), only, by=self._seat(who) or "session")
+        st = self.server.hub.store
+        a = st.move(int(seq), agent, state, str(body.get("note") or ""), only, by=self._seat(who) or "session")
         if state == "dropped":
-            self.server.hub.store.hush(int(seq))
+            st.log.add("stopped", OPERATOR, agent, int(seq), "You dropped this request.")
+            st.hush(int(seq))
+        elif state == "stuck":
+            st.log.add("failed", agent, agent, int(seq), str(body.get("note") or "It gave no reason."), line="session")
         self._send(200, a)
 
     def beat(self, who, q, body):
@@ -382,6 +398,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             setup.switch(agent, body.get("on") is not False)
         except (setup.Problem, OSError) as e:
             raise Refused(str(e), 409)
+        hub.store.log.add("setting", OPERATOR, agent if agent in hub.cfg.agents else "", text=f"{'Connected' if body.get('on') is not False else 'Disconnected'}: {agent}")
         hub.tell_setup()
         self._send(200, hub.setup())
 
@@ -399,6 +416,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 hub.live.lines[agent].retry()
         else:
             hub.installer.start(agent)
+            hub.store.log.add("setting", OPERATOR, agent if agent in hub.cfg.agents else "", text=f"Install: {agent}")
         hub.tell_setup()
         self._send(200, hub.setup())
 
@@ -409,7 +427,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._send(200, self.server.hub.store.notes.read(path, who))
 
     def mem_write(self, who, q, body, path):
-        self._send(200, self.server.hub.store.notes.write(who, path, str(body.get("body") or ""), body.get("if_version"), body.get("source"), body.get("check_by")))
+        st = self.server.hub.store
+        out = st.notes.write(who, path, str(body.get("body") or ""), body.get("if_version"), body.get("source"), body.get("check_by"))
+        st.log.add("shared", who, "" if who == OPERATOR else who, self._live_on(who) if who != OPERATOR else None, f"The note {path}", private=False, **({"version": out["version"]} if isinstance(out, dict) and out.get("version") else {}))
+        self._send(200, out)
 
     def mem_settle(self, who, q, body, what):
         """What only the person decides about shared notes and files."""
@@ -423,7 +444,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif what == "remove":
             notes.remove(path, v)
         else:
-            return self._send(200, {"count": notes.set_aside(str(body.get("agent") or ""))})
+            n = notes.set_aside(str(body.get("agent") or ""))
+            hub.store.log.add("shared", OPERATOR, str(body.get("agent") or "")[:40], text=f"Set aside {n} unconfirmed note{'' if n == 1 else 's'}")
+            return self._send(200, {"count": n})
+        hub.store.log.add("shared", OPERATOR, str(body.get("by") or "")[:40], text=f"{dict(keep='Let through', discard='Discarded', confirm='Confirmed', remove='Removed')[what]}: {path}"[:300])
         self._send(200, {"ok": True})
 
     def mem_history(self, who, q, body):
@@ -447,7 +471,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def file_save(self, who, q, body):
         if who == OPERATOR:
             raise Refused("Add your own files on the screen or in the folder.")
-        self._send(200, self.server.hub.folder.save(who, body.get("name"), body.get("text")))
+        out = self.server.hub.folder.save(who, body.get("name"), body.get("text"))
+        self.server.hub.store.log.add("shared", who, who, self._live_on(who), f"The file {str(body.get('name') or '')[:200]}", private=False)
+        self._send(200, out)
 
     def file_show(self, who, q, body):
         self._operator_only(who)
@@ -493,6 +519,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
         desk._line(agent)
         self._send(200, desk.changes(agent) if what == "changes" else {"log": desk.history(agent)})
 
+    # ---- the log and the breaker -----------------------------------------------------------------------
+    def log(self, who, q, body, what=""):
+        self._operator_only(who)
+        log = self.server.hub.store.log
+        if what == "check":
+            return self._send(200, log.check())
+        if what == "export":
+            log.add("setting", OPERATOR, text="You saved a copy of the log.")
+            return self._send(200, log.export().encode("utf-8"), "text/csv; charset=utf-8", [("Content-Disposition", f'attachment; filename="lairiat-log-{time.strftime("%Y-%m-%d")}.csv"')])
+        self._send(200, {"entries": log.read(before=int(q["before"]) if q.get("before") else None, limit=int(q.get("limit") or 100), group=q.get("group", ""), agent=q.get("agent", ""))})
+
+    def breaker(self, who, q, body, what):
+        self._operator_only(who)
+        b = self.server.hub.breaker
+        if what == "stop":
+            b.trip("you", "You pressed Stop everything.", who=OPERATOR)
+        elif what == "reset":
+            b.reset(str(body.get("agent") or ""))
+        else:
+            b.set_limits(body.get("limits") if isinstance(body.get("limits"), dict) else {})
+        self._send(200, b.status())
+
     def titan(self, who, q, body):
         self._operator_only(who)
         to = body.get("to")
@@ -511,6 +559,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         hub = self.server.hub
         if "paused" in body:
             hub.store.setting("paused", bool(body["paused"]))
+            hub.store.log.add("setting", OPERATOR, text="Replies paused" if body["paused"] else "Replies go on")
         for name, on in (body.get("wake") or {}).items():
             if name not in hub.cfg.agents:
                 raise Refused("No such agent.", 404)
@@ -556,7 +605,7 @@ ROUTES = [
     ("GET", r"/api/files", Handler.file_list), ("GET", r"/api/files/(.+)", Handler.file_read), ("POST", r"/api/files", Handler.file_save),
     ("POST", r"/api/work/(gate|allow|refuse|on|stop|push|review|mine)", Handler.work), ("GET", r"/api/work/(changes|log)", Handler.work_read),
     ("POST", r"/api/show-folder", Handler.file_show), ("POST", r"/api/settings", Handler.settings), ("POST", r"/api/phone", Handler.phone),
-    ("POST", r"/api/titan", Handler.titan),
+    ("POST", r"/api/titan", Handler.titan), ("GET", r"/api/log(?:/(check|export))?", Handler.log), ("POST", r"/api/breaker/(stop|reset|limits)", Handler.breaker),
 ]
 
 
@@ -564,6 +613,7 @@ class Hub:
     """Ties the log, the doors and the runner together."""
 
     def __init__(self, cfg):
+        from .breaker import Breaker
         from .files import FileDoor
         from .install import Installer
         from .live import Lines
@@ -575,6 +625,7 @@ class Hub:
         from .work import Desk, own_code
         self.cfg, self.started = cfg, time.time()
         self.store = Store(cfg.data / "lairiat.db", cfg.agents, cfg["lease_minutes"], cfg["max_attempts"], cfg["max_hops"], talk_turns=cfg["talk_turns"])
+        self.breaker = Breaker(self)
         for n in [OPERATOR, *cfg.agents]:
             cfg.key(n)
         for h in cfg.values.get("webhooks") or {}:
@@ -607,7 +658,7 @@ class Hub:
                                "last": p["last"], "live": p["waiting"] > 0, "how": p["how"], "seats": st.open_seats(n), **self.runner.status(n),
                                "line": self.live.lines[n].status() if n in self.live.lines else None})
         if who == OPERATOR:
-            now.update(work=self.work.everyone(), own_code=self.own_code, phone=self.phone.status())
+            now.update(work=self.work.everyone(), own_code=self.own_code, phone=self.phone.status(), breaker=self.breaker.status())
         return {**now, "me": who, "operator_label": self.cfg["operator_label"], "agents": agents,
                 "projects": self.cfg["projects"], "bridge": str(self.cfg.bridge), "version": __version__}
 
@@ -624,6 +675,10 @@ class Hub:
 
     def start(self, port=None):
         self.http = Server(self, self.cfg["port"] if port is None else port)
+        whole = self.store.log.check()                    # before anyone can do anything
+        if not whole["ok"]:
+            self.breaker.trip("log", f"The log was changed from outside. {whole['why']}")
+        self.store.log.add("started", HUB, text=f"Lairiat {__version__}")
         for fn in (self.http.serve_forever, self._sweeper, self.files.run, self.runner.run, self.phone.run):
             threading.Thread(target=fn, daemon=True).start()
         self.live.start()
@@ -646,6 +701,7 @@ class Hub:
         self.live.stop()
         self.work.stop_all()
         if self.http:
+            self.store.log.add("closed", HUB, text=f"Lairiat {__version__}")
             self.http.shutdown()
             self.http.server_close()
         self.store.close()

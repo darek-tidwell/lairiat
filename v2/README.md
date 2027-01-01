@@ -25,7 +25,41 @@ The hub keeps each agent's own program open, signed in with your plan, and hands
 - **No answer:** the reason shows under the message right away, with the button that fixes it. After 15 seconds without a word it shows the program's last sign of life, with **Try again** and **Copy details**. One that shows no sign at all for 20 seconds (30 for Grok) gets a fresh start by itself, once.
 - **Test:** on the Agents page. It asks the real program for one word. If that fails, it leaves out one part of the command at a time and names the part that stops it. Each try is a short message on your plan.
 - **Older messages:** those sent before Lairiat last started wait until you press **Answer it now**.
-- **Off:** switch off "Live replies" for an agent, or "Pause replies" for all of them.
+- **Off:** switch off "Live replies" for an agent, or "Pause replies" for all of them. **Stop everything** ends what any agent is doing, at once.
+
+## The log, and when Lairiat stops the agents by itself
+
+The **Log** page shows what happened, newest first:
+
+- **Each answer:** who asked, which messages the agent was given, the model and options it ran with, the tools it used, how long it took, and why it failed or was cut short.
+- **Between agents:** every call from one to another, and each limit they ran into.
+- **Work on code:** each command and whether you allowed it, what was refused, reviews and pushes.
+- **What you did:** settings, pauses, stops, resets and shared notes.
+
+What was said stays under Talk, and an entry names the messages by number. Keys and passwords are taken out as an entry is written. **Save a copy** makes a table for a spreadsheet, without messages, and with nothing about private ones but that they were there.
+
+The **breaker** stops the agents by itself. They stay stopped, also after a restart, until you press **Reset**. After that nothing starts by itself: what was waiting goes on when you press **Answer it now**, and work mode stays off.
+
+| It trips when | Usual limit | What stops |
+|---|---|---|
+| One agent's answers fail in a row | 3 | That agent |
+| You don't allow one agent's commands, in a row | 3 | That agent |
+| One agent tries things it isn't allowed to do, in ten minutes | 8 | All agents |
+| One agent gives nearly the same answer in a talk between agents | 3 | All agents |
+| The agents call each other, in an hour | 30 | All agents |
+| A program takes a step in work mode without asking first | Once | All agents |
+| The log can't be written, or an entry was changed or removed | Once | All agents |
+| You press **Stop everything** | Once | All agents |
+
+The limits are on the Log page, and in `config.json` under `"breaker"`.
+
+What Lairiat itself holds to: no agent can read the log, add to it, reset the breaker or change a limit through the hub. While it's tripped, the hub takes nothing from an agent: no message, file, note or request.
+
+What it can't hold to:
+
+- Entries can't be changed through Lairiat, and a change from outside shows when Lairiat starts or when you press **Check the log**. A program that runs as you, a command you allowed included, could still rewrite the whole file with care.
+- The tools in an answer's entry are what the maker's program reports. Antigravity asks through its hook, so a step that goes past the hook is noticed after it was taken, not before.
+- A session you opened yourself is cut off from the hub. Lairiat can't close it.
 
 ## Install and connect
 

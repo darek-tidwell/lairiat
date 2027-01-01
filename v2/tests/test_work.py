@@ -20,7 +20,8 @@ def git(at, *a):
 
 
 class WorkBase(Base):
-    overrides = {"agents": {"claude": live("claude"), "gemini": live("agy"), "grok": live("grok")}}
+    # What trips the breaker is in test_log.py. Here an agent is refused more often than it would put up with.
+    overrides = {"breaker": {"refused": 99, "denied": 99}, "agents": {"claude": live("claude"), "gemini": live("agy"), "grok": live("grok")}}
 
     def setUp(self):
         super().setUp()
@@ -117,11 +118,16 @@ class Working(WorkBase):
 
     def test_a_program_that_doesnt_ask_is_stopped(self):
         self.on("grok", "gemini")
-        m = self.give("grok", "go\nRUDE STEP Bash echo x", "stuck")
-        self.assertIn("without asking Lairiat", self.st._ask(m["seq"], "grok")["note"])
-        m = self.give("gemini", "go\nRUDE STEP Write a.txt x", "stuck")
-        self.assertIn("without asking Lairiat", self.st._ask(m["seq"], "gemini")["note"])
-        self.assertEqual(self.desk.history("grok")[0]["what"], "stopped")
+        for a, step in (("grok", "Bash echo x"), ("gemini", "Write a.txt x")):
+            m = self.give(a, f"go\nRUDE STEP {step}", "dropped")
+            self.assertEqual(self.st._ask(m["seq"], a)["note"], "Lairiat stopped it.")
+            until(lambda: not self.desk.on("gemini"))
+            self.assertIn("went past", [x["what"] for x in self.desk.history(a)])
+            self.assertIn("without asking first", self.hub.breaker.state["all"]["why"], "and everybody else is stopped with it")
+            self.assertEqual(self.screen("POST", "/api/work/on", {"agent": a})[0], 423)
+            self.assertEqual(self.screen("POST", "/api/breaker/reset", {})[0], 200)
+            self.assertFalse(self.desk.on(a), "work mode is switched on by the person, and not by a reset")
+            self.on("gemini")
 
     def test_only_the_person_starts_work_or_answers(self):
         self.on("claude")

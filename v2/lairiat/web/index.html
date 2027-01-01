@@ -18,14 +18,16 @@
     <button role="tab" id="tab-code" aria-controls="code" aria-selected="false">Code<b id="n-code" hidden></b></button>
     <button role="tab" id="tab-memory" aria-controls="memory" aria-selected="false">Memory<b id="n-mem" hidden></b></button>
     <button role="tab" id="tab-agents" aria-controls="agents" aria-selected="false">Agents</button>
+    <button role="tab" id="tab-history" aria-controls="history" aria-selected="false">Log</button>
     <button role="tab" id="tab-you" aria-controls="side" aria-selected="false">For you<b id="n-you" hidden></b></button>
   </div>
   <h2>Agents</h2>
   <ul id="crew"></ul>
-  <div id="foot"><label class="switch"><input type="checkbox" id="pause"><i></i>Pause replies</label><p id="link" role="status">Connecting</p></div>
+  <div id="foot"><label class="switch"><input type="checkbox" id="pause"><i></i>Pause replies</label><button type="button" id="halt" title="Ends whatever any agent is doing, and nothing starts again until you reset it">Stop everything</button><p id="link" role="status">Connecting</p></div>
 </nav>
 
 <main>
+  <div id="tripped" role="alert" hidden></div>
   <section id="talk" role="tabpanel" aria-labelledby="tab-talk">
     <header>
       <input id="find" type="search" placeholder="Search messages" aria-label="Search messages" autocomplete="off">
@@ -53,6 +55,7 @@
   <section id="work" role="tabpanel" aria-labelledby="tab-work" hidden></section>
   <section id="code" role="tabpanel" aria-labelledby="tab-code" hidden></section>
   <section id="memory" role="tabpanel" aria-labelledby="tab-memory" hidden></section>
+  <section id="history" role="tabpanel" aria-labelledby="tab-history" hidden></section>
   <section id="agents" role="tabpanel" aria-labelledby="tab-agents" hidden></section>
 </main>
 

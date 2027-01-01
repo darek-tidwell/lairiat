@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .config import OPERATOR, atomic_write, which
+from .config import HUB, OPERATOR, atomic_write, which
 from .store import Ears, Refused
 
 V2 = Path(__file__).resolve().parent.parent
@@ -113,6 +113,7 @@ class Program:
         self.p, self.lines, self.errors, self.turns = None, queue.Queue(), collections.deque(maxlen=20), 0
         self.asked, self.heard, self.signs = None, False, collections.deque(maxlen=8)
         self.less = ()                                    # parts of the command line to leave out
+        self.used = []                                    # the tools it has used for the request it's on
         self.work = Path(cfg.get("cwd") or hub.cfg.data / "work" / agent)
 
     def env(self):
@@ -204,6 +205,7 @@ class Program:
             if d is None:
                 raise self.ended()
             self.heard = self.heard or self.at_work(d)
+            self.used += [t for t in self.tools(d) if t not in self.used][:max(0, 40 - len(self.used))]
             sign = self.sign(d)
             if sign and (not self.signs or self.signs[-1] != sign):
                 self.signs.append(sign)
@@ -221,6 +223,25 @@ class Program:
         parts = [d.get("type"), d.get("subtype"), e.get("type"), d["event"] if isinstance(d.get("event"), str) else "", s.get("step_type"), d.get("method"),
                  (p.get("update") or {}).get("sessionUpdate") if isinstance(p.get("update"), dict) else "", retry]
         return " ".join(str(x) for x in parts if x)[:80]
+
+    @staticmethod
+    def tools(d):
+        """The tools a line says it is using, with the file where there is one."""
+        out, p = [], d.get("params") if isinstance(d.get("params"), dict) else {}
+        if d.get("type") == "assistant":
+            out = [(b.get("name"), b.get("input")) for b in (d.get("message") or {}).get("content") or [] if isinstance(b, dict) and b.get("type") == "tool_use"]
+        elif d.get("method") == "session/update" and (p.get("update") or {}).get("sessionUpdate") == "tool_call":
+            u = p["update"]
+            out = [(u.get("title") or u.get("kind"), u.get("rawInput"))]
+        elif d.get("event") == "step_update" and ((d.get("step_update") or {}).get("tool_info") or {}).get("name"):
+            t = d["step_update"]["tool_info"]
+            out = [(t["name"], t.get("parameters"))]
+        names = []
+        for name, given in out:
+            given = given if isinstance(given, dict) else {}
+            at = next((str(given[k]) for k in ("file_path", "path", "target_file", "AbsolutePath", "pattern", "query") if given.get(k)), "")
+            names.append(clean(f"{re.sub('^mcp__lairiat__|^lairiat__', '', str(name or 'a tool'))} {at}".strip())[:160])
+        return names
 
     def hand(self, text, show, going, until):
         self.asked, self.heard = time.monotonic(), False
@@ -469,6 +490,7 @@ class Line:
         self.bare = False                                 # its last program never got past loading Lairiat's tools, so go without them
         self.version, self.test = "", None                # what --version said, and the last test: {running, lines}
         self.slow, self.tries, self.past = "", collections.Counter(), {"signs": [], "errors": []}
+        self.full = False                                 # the other agents have asked it as often as they may this hour
         self.told = None                                  # whether the open program knows that work mode is on
         self.opened = None                                # seconds the last opening took
 
@@ -564,6 +586,7 @@ class Line:
         if (state, why) == (self.state, self.why):
             return
         self.state, self.why, self.since = state, why, time.time()
+        self.note_down(state, why)
         st = self.hub.store
         with st.cond:
             # While live replies are on, the requests for the agent in general are theirs, up or not. An open session that quietly took
@@ -571,6 +594,23 @@ class Line:
             (st.taken.discard if state == "off" else st.taken.add)(self.agent)
             if not st.closed:
                 st._emit("agent", {"name": self.agent, "line": self.status()})
+
+    def note_down(self, state, why):
+        if state in ("failed", "signin"):
+            self.hub.store.log.add("not started", HUB, self.agent, text=clean(why) or "It needs a sign-in.", line=self.by)
+
+    def end(self):
+        """At once, in the middle of whatever it does."""
+        p = self.prog.p if self.prog else None
+        if p:
+            kill(p)
+
+    def stopped(self):
+        return self.hub.store.halted(self.agent)
+
+    def from_when(self):
+        """What was asked before this waits for the person: from before the hub started, or before a reset of the breaker."""
+        return max(self.hub.live.began, self.hub.breaker.held(self.agent))
 
     def retry(self):
         self.again = 0
@@ -586,7 +626,7 @@ class Line:
     def waiting(self):
         """What to answer now. A message from before the hub started waits for the person to say it's still wanted."""
         live = self.hub.live
-        return [a for a in self.hub.store.asks(self.agent, seat="") if a["state"] == "waiting" and not a["work"] and (a["created"] >= live.began or a["seq"] in live.wanted)]
+        return [a for a in self.hub.store.asks(self.agent, seat="") if a["state"] == "waiting" and not a["work"] and (a["created"] >= self.from_when() or a["seq"] in live.wanted)]
 
     def run(self, stop):
         st, self.stopping = self.hub.store, stop
@@ -612,6 +652,10 @@ class Line:
         if not self.cfg.get("enabled"):
             self.drop()
             self.say("off")
+            return 2
+        if self.stopped():
+            self.drop(True)
+            self.say("tripped")
             return 2
         if st.setting("paused"):
             self.say("paused")
@@ -645,7 +689,11 @@ class Line:
                 self.from_agents.popleft()
             if len(self.from_agents) < int(self.cfg.get("agents_per_hour", 40)):
                 self.from_agents.append(time.time())
+                self.full = False
                 return a
+            if not self.full:                             # once, and not at every look
+                self.full = True
+                self.hub.store.log.add("limit", HUB, self.agent, a["seq"], f"The other agents have asked it {len(self.from_agents)} times this hour, so the rest waits.")
         return None
 
     def start(self):
@@ -737,11 +785,28 @@ class Line:
             if t["first"] is None and since() > float(self.cfg.get("slow_seconds", SLOW_SECONDS)) * 1000:
                 self.note(prog.signs[-1] if prog.heard and prog.signs else "no sign yet")
             now = st._ask(seq, self.agent)
-            return not st.closed and not self.stopping.is_set() and bool(now) and now["state"] == "working" and not st.setting("paused") and bool(self.cfg.get("enabled"))
+            return not st.closed and not self.stopping.is_set() and bool(now) and now["state"] == "working" and not st.setting("paused") and bool(self.cfg.get("enabled")) and not self.stopped()
 
-        ok = False
+        ok, given_to, prog.used = False, {}, []
+
+        def write_down(what, text="", **more):
+            """What the log keeps of this run: who asked, which messages it was given, what ran, and how it ended."""
+            st.log.add(what, self.agent, self.agent, seq, text, asker=a["sender"], line=self.by, mode=self.mode_open, program=self.version,
+                       **{"options": "usual settings" if self.plain else " ".join(x for n, part in self.groups_now(prog) if n in PICKED for x in part)},
+                       used=prog.used, first=t["first"], total=since(), **given_to, **more)
+
+        def cut():
+            if st.closed:
+                return
+            now = st._ask(seq, self.agent) or {}
+            why = ("Lairiat was closing." if self.stopping.is_set() else "Lairiat's breaker stopped it." if self.stopped() else "Replies were paused." if st.setting("paused")
+                   else "You stopped it." if now.get("state") == "dropped" else "It was switched off." if not self.cfg.get("enabled") else "It was given to somebody else, or started again.")
+            write_down("cut short", why)
+            self._back(seq, "Lairiat stopped it." if self.stopped() else "Stopped.")
+
         try:
             text = self.prompt(a)
+            given_to.update(given=[int(n) for n in re.findall(r'<message seq="(\d+)"', text)], size=len(text))
             limit = float(self.cfg.get("timeout_seconds", 540))
             until = time.monotonic() + limit
             reply = self.finish(prog.hand(text, show, going, until), show, going, until)
@@ -750,17 +815,24 @@ class Line:
             prog.turns += 1
             took = {"wait": t["wait"], "first": t["first"] if t["first"] is not None else since(), "total": since(), **({"model": prog.model} if prog.model else {})}
             if going():
-                self.ears.had.add(st.post(self.agent, [], reply, kind="result", reply_to=seq, door=self.by, took=took,
-                                          calls=() if self.by == "review" else self.hub.live.called(reply))["seq"])
+                m = st.post(self.agent, [], reply, kind="result", reply_to=seq, door=self.by, took=took,
+                            calls=() if self.by == "review" else self.hub.live.called(reply))
+                self.ears.had.add(m["seq"])
+                write_down("answered", answer=m["seq"], model=prog.model)
+                if a["sender"] in st.agents:
+                    self.hub.breaker.said(self.agent, m)
+            else:
+                cut()
             ok = True
         except Stopped:
-            if not st.closed:
-                self._back(seq, "Stopped.")
+            cut()
         except NeedsSignIn as e:
             self._back(seq, "")
             self.again = time.time() + 5
             self.say("signin", str(e)[:300])
         except Died as e:
+            if self.stopped():
+                return cut()
             self.tries[seq] += 1
             self.bare = self.bare or isinstance(e, Silent)
             if self.tries[seq] < 2:
@@ -768,12 +840,16 @@ class Line:
             else:
                 self.bare = False                         # it was quiet without the tools as well, so they aren't the trouble
                 self._stuck(seq, str(e))
+                write_down("failed", clean(e))
         except (RuntimeError, Refused) as e:
+            if self.stopped():
+                return cut()
             if re.search(r"\bmodel\b", str(e), re.I) and not self.plain and self.picks(prog, self.mode_open):
                 self.plain = True                         # this plan doesn't have the light model: use the usual one
                 self._back(seq, "")
             else:
                 self._stuck(seq, str(e))
+                write_down("failed", clean(e))
         finally:
             self.ask = None
             self.note("")
@@ -781,6 +857,12 @@ class Line:
                 self.drop(not ok)
             elif not st.closed:
                 self.say("ready")
+
+    def groups_now(self, prog):
+        try:
+            return prog.groups(self.mode_open)
+        except Exception:
+            return []
 
     def finish(self, reply, show, going, until):
         return reply
@@ -850,6 +932,8 @@ class Lines:
         except (OSError, ValueError) as e:
             raise Refused(f"Couldn't save that: {e}", 500)
         line = self.lines[agent]
+        for k, v in changes.items():
+            self.hub.store.log.add("setting", OPERATOR, agent, text={"enabled": "Live replies " + ("on" if v else "off"), "mode": f"Answers in the {v} way"}.get(k, k))
         line.retry()
         with self.hub.store.cond:
             self.hub.store._emit("agent", {"name": agent, "line": line.status()})

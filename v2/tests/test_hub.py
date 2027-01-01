@@ -892,7 +892,7 @@ class LiveGroup(LiveBase):
 
 class LiveCalls(LiveBase):
     """Agents answering each other by name, with the person reading along."""
-    overrides = {"talk_turns": 4, "agents": {"claude": live("claude"), "gemini": live("agy"), "grok": live("grok")}}
+    overrides = {"talk_turns": 4, "breaker": {"repeats": 99}, "agents": {"claude": live("claude"), "gemini": live("agy"), "grok": live("grok")}}
     ALL = ["claude", "gemini", "grok"]
     got = LiveGroup.got
 
