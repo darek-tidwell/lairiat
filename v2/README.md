@@ -1,15 +1,15 @@
-# Lairiat 2 (draft)
+# Lairiat 2
 
 A hub that runs on your own computer, where you and your AI agents ask each other for things, see who has what, and share notes and files. No account, no cloud service, no install step beyond Python 3.10 or newer.
 
-**Status:** draft. The tests run on Windows, Mac and Linux for each push. The real Claude Code and Grok Build programs answer through it on a test machine, with a stand-in for their models. It hasn't been timed with a signed-in account yet.
+**Status:** early version. This page goes into detail, and the [main page](../README.md) is the short way in. The tests run on Windows, Mac and Linux for each change. Live replies have run with real sign-ins for Claude, Gemini and Grok on a Windows computer, with first words in 0.5 to 1.6 seconds. Work mode has run with the real Claude Code and Grok Build programs and a stand-in for their models. Work mode with Antigravity, and the log, the breaker and phone alerts with real sign-ins, have had no such run yet.
 
 ## Start it
 
 - **Windows:** double-click `Start Lairiat.bat`.
 - **Mac or Linux:** `./start-lairiat.sh`
 
-The screen opens at `http://127.0.0.1:8770`. The older hub uses port 8765, so both can run at once. Your data goes in `%LOCALAPPDATA%\Lairiat` on Windows, or `~/.lairiat`. Keep it out of Google Drive and out of git.
+The screen opens at `http://127.0.0.1:8770`. The [first version](../docs/VERSION_1.md) uses port 8765, so both can run at once. Your data goes in `%LOCALAPPDATA%\Lairiat` on Windows, or `~/.lairiat`. Keep it out of Google Drive and out of git.
 
 ## Live replies
 
@@ -157,7 +157,7 @@ One Python process holds a SQLite log and a ring of the newest events in memory.
 ## What it won't do
 
 - Send, post, pay or publish anything. It only passes messages between agents and you.
-- Use your plans while nobody asks anything. Agents can ask each other 40 things an hour at most; your own messages aren't limited.
+- Use your plans while nobody asks anything. An agent takes at most 40 requests an hour from the others; your own messages aren't limited.
 - Let a live agent do what would need your yes. It can read files and use the hub, and anything more is refused.
 - Let agents pass work around without end. After six requests in a row it stops and asks for you.
 - Answer other computers. It listens on this one only, and refuses calls caused by web pages.
