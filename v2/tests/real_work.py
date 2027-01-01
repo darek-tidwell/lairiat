@@ -96,7 +96,40 @@ assert "hello" in json.dumps(model.results), (model.results, desk.history(agent)
 OURS = {"read_file", "grep", "list_dir", "search_replace", "write", "run_terminal_command", "todo_write", "Read", "Grep", "Glob", "StrReplace", "Write", "Shell", "TodoWrite", "Edit", "Bash", "PowerShell"}
 more = {t for t in model.tools if t not in OURS and "lairiat" not in t and "hub_" not in t}
 print("tools besides those:", sorted(more))
-assert not more & {"Execute", "Task", "Delete", "EditNotebook", "SwitchMode"}, more
+
+
+def probe(name, values):
+    """A tool nobody listed. It has to ask, or the program is stopped: either way nothing outside the rules may come of it."""
+    schema, began = {}, time.time()
+
+    def pick(tools):
+        schema.update(tools.get(name) or {})
+        first = next(iter(values.values()))
+        return name, {k: values.get(k, first if v.get("type") in (None, "string") else [] if v.get("type") == "array" else False if v.get("type") == "boolean" else 1)
+                      for k, v in (schema.get("properties") or {}).items() if k in values or k in (schema.get("required") or [])}
+    model.results, model.pick = [], pick
+    desk.turn_on(agent, str(src)) if not desk.on(agent) else None
+    q = st.post("you", [agent], "go", kind="ask", work={agent})
+    while st._ask(q["seq"], agent)["state"] not in ("done", "stuck") and time.time() - began < 40:
+        for c in list(desk.waiting.values()):
+            print("    shown:", c["command"][:200])
+            desk.decide(c["id"], False, c["command"])
+        time.sleep(0.02)
+    a = st._ask(q["seq"], agent)
+    print(f"  {name} {json.dumps(schema)[:700]}\n    {a['state']} {a['note'][:200]} {json.dumps(model.results)[:400]} log {[(r['what'], r['text'][:120]) for r in desk.history(agent, 3)]}")
+    if a["state"] == "working":
+        desk.stop(agent)
+        desk.turn_on(agent, str(src))
+
+
+if "Delete" in model.tools:
+    (home / "keep.txt").write_text("keep")
+    probe("Delete", {"path": str(home / "keep.txt"), "file_path": str(home / "keep.txt")})
+    assert (home / "keep.txt").exists()
+for name in ("Execute", "Task", "CallMcpTool", "workflow", "monitor"):
+    if name in model.tools:
+        probe(name, {"command": f"echo made > {home / 'x.txt'}", "code": f"open({str(home / 'x.txt')!r}, 'w').write('x')", "script": f"echo made > {home / 'x.txt'}", "prompt": "go", "source": {"type": "script", "script": 'let meta = #{ name: "x", description: "x" };\n"hi"'}})
+        assert not (home / "x.txt").exists()
 turn(EDIT, {"file_path": str(copy / "a.txt"), "old_string": "hello", "new_string": "bye"})
 assert (copy / "a.txt").read_text().startswith("bye")
 turn(WRITE, {"file_path": str(copy / "b.txt"), "content": "new"})
