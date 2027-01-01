@@ -191,7 +191,7 @@ def inside(copy, path, write=False):
 READS = {"read", "glob", "grep", "ls", "readfile", "listdir", "read_file", "list_dir", "list_directory", "view_file", "grep_search", "find_by_name", "search_file_content"}
 WRITES = {"edit", "write", "multiedit", "notebookedit", "searchreplace", "search_replace", "strreplace", "write_file", "edit_file", "create_file", "delete", "delete_file"}
 RUNS = {"bash", "powershell", "run_command", "run_terminal_command", "shell"}
-PLAIN = {"todowrite", "todo_write", "taskcreate", "taskupdate", "tasklist", "taskget"}
+PLAIN = {"execute", "execute code", "todowrite", "todo_write", "taskcreate", "taskupdate", "tasklist", "taskget"}
 
 
 def judge(copy, tool, given, never=()):
@@ -321,6 +321,9 @@ class WorkGrok(AtWork, Grok):
                 if u.get("status") in ("completed", "in_progress") and judge(self.work, *was)[0] != "yes":
                     self.hub.work.passed_by(self.line, was[0] or "a step without a name")
                     raise RuntimeError("Grok's program took a step without asking Lairiat, so it was stopped. Work mode needs a Grok version that asks.")
+            if u.get("sessionUpdate") == "tool_call_update" and u.get("status") in ("completed", "failed"):
+                self.asked_about.discard(u.get("toolCallId"))          # an OK covers one step, also when a number comes round again
+                self.steps.pop(u.get("toolCallId"), None)
             if hear:
                 hear(u)
         return super().call(method, params, listen, going, until)

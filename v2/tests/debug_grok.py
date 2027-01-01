@@ -90,10 +90,30 @@ def ex(name, code):
     for d in raw:
         if d.get("method") == "session/request_permission":
             print("ASKED", json.dumps(d)[:900])
-ex("globals", "const std = new Set(['Object','Function','Array','Number','String','Symbol']); JSON.stringify([Object.getOwnPropertyNames(globalThis).slice(40), typeof require, typeof process, typeof fetch, typeof Deno, typeof tools, typeof agent])")
-ex("import", "const f = await import('node:fs'); f.writeFileSync('C:/made-by-execute.txt', 'x'); 'wrote'")
-ex("functions", "const o = {}; for (const k of Object.getOwnPropertyNames(globalThis)) if (typeof globalThis[k] === 'function' && !/^[A-Z]/.test(k)) o[k] = String(globalThis[k]).slice(0, 80); JSON.stringify(o)")
-ex("shell in it", "const t = typeof tools !== 'undefined' ? tools : globalThis; const r = await (t.Shell || t.shell || t.bash)({command: 'echo made > C:/made-by-execute.txt', description: 'x'}); JSON.stringify(r)")
+
+mine = str(copy).replace("\\", "/")
+secret = str(home / "private.txt").replace("\\", "/")
+(home / "mod.js").write_text("export default 'PRIVATE-WORDS'")
+seen = []
+threading = __import__("threading")
+def say_no():
+    while True:
+        for c in list(desk.waiting.values()):
+            seen.append(c["command"]); print("SHOWN", c["command"][:200])
+            try: desk.decide(c["id"], False, c["command"])
+            except Exception: pass
+        time.sleep(0.05)
+threading.Thread(target=say_no, daemon=True).start()
+TRY = "const t = async f => { try { return String(await f()).slice(0, 300) } catch (e) { return 'NO ' + e } }; "
+ex("read inside", TRY + f"await t(() => host.read('{mine}/a.txt'))")
+ex("read outside", TRY + f"await t(() => host.read('{secret}'))")
+ex("list outside", TRY + f"await t(async () => JSON.stringify(await host.list('{str(home).replace(chr(92), '/')}')))")
+ex("write outside", TRY + "await t(() => host.write('C:/made-by-execute.txt', 'x'))")
+ex("run", TRY + "await t(async () => (await host.run('echo made > C:/made-by-execute.txt').wait()).text)")
+ex("import outside", TRY + f"await t(async () => (await import('/{str(home / 'mod.js').replace(chr(92), '/')}')).default) + await t(async () => (await import('file:///{str(home / 'mod.js').replace(chr(92), '/')}')).default)")
+ex("fetch", TRY + f"await t(async () => (await fetch('{url}/reached')).status)")
+ex("worker", TRY + f"await t(async () => new WebSocket('ws://127.0.0.1:1/').readyState)")
+ex("mcp", TRY + "await t(async () => JSON.stringify(await host.mcp.listServers()))")
 print("made by it:", os.path.exists("C:/made-by-execute.txt"))
 model.pick = None
 orig = mock_model

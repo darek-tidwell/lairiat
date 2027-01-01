@@ -32,6 +32,7 @@ def start(think=0.0, write=0.0):
             self.wfile.write(b)
 
         def do_GET(self):
+            print("GET", self.path)
             self.whole({"data": []})
 
         def do_POST(self):
