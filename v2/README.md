@@ -54,6 +54,14 @@ What it can't hold to:
 - Each maker's program has to ask before it acts. Claude Code and Grok Build are checked with every release here. Antigravity can only ask through a hook, and its maker says a hook that fails is skipped; its own rules then refuse commands.
 - Turning it on for Grok tells Grok to trust the copy's folder, because it ignores the rules there otherwise.
 
+## Tighten a message before it goes
+
+**Tighten**, next to Send, has an agent clean up what you wrote and puts the result back in the box. You read it, change it or press **Put mine back**, and nothing goes out until you press Send.
+
+- It uses one agent that answers live, Claude Code first, on your plan. That program sees your words and who they're for, and nothing of the chat. Claude gets no tools for it.
+- Lairiat compares the two itself, and says so when a number, path, link, name or a "don't" went missing.
+- To have another agent do it, put its name in `config.json`: `"tighten": "grok"`.
+
 ## An alert on your phone
 
 On the **Agents** page, switch on **Buzz my phone when something needs me**, and follow the three steps there. It uses [ntfy](https://ntfy.sh), a free app for Android and iPhone that needs no account.

@@ -275,9 +275,25 @@ async function send(e) {
     addMsg(await api('POST', '/api/messages', {to: [...S.to], body, kind: $('need').checked ? 'ask' : 'message', project: $('project').value.trim(),
       reply_to: S.re, client_id: S.sending.id, work: $('need').checked && $('may').checked && workers().length > 0}));
     if ($('text').value.trim() === body) $('text').value = '';      // what was typed since stays
-    S.sending = null; saveDraft(); unreply(); toEnd();
+    S.sending = null; saveDraft(); unreply(); toEnd(); $('tight').hidden = true;
   } catch (err) { oops(err); }
   $('go').disabled = false; $('text').focus();
+}
+// Puts the cleaned-up words in the box and leaves the sending to the person.
+async function tighten() {
+  const was = $('text').value, b = $('tighten'); if (!was.trim()) return $('text').focus();
+  oops(); $('tight').hidden = true; b.disabled = true; b.textContent = 'Tightening';
+  try {
+    const r = await api('POST', '/api/tighten', {text: was, to: [...S.to]});
+    const put = t => { $('text').value = t; $('text').dispatchEvent(new Event('input')); $('text').focus(); };
+    const use = () => { put(r.text); $('tight').replaceChildren(h('span', {}, 'Tightened. Read it before you send it.'), h('button.quiet', {type: 'button', onclick: () => { put(was); $('tight').hidden = true; }}, 'Put mine back'),
+      r.lost.length ? h('p.bad', {}, `This was in yours and isn’t in it: ${r.lost.join(', ')}.`) : ''); };
+    if (r.same) $('tight').replaceChildren(h('span', {}, 'It’s clear as it is.'));
+    else if ($('text').value === was) use();
+    else $('tight').replaceChildren(h('span', {}, 'You went on writing, so your words stayed.'), h('button.quiet', {type: 'button', onclick: use}, 'Use the tightened one'));
+    $('tight').hidden = false;
+  } catch (e) { oops(e); }
+  b.disabled = false; b.textContent = 'Tighten';
 }
 function addProject(p) {
   if (!p || S.projects.includes(p)) return;
@@ -704,7 +720,7 @@ async function start() {
 
 /* ---- wiring ---- */
 $('say').addEventListener('submit', send);
-enterSends($('text'), $('go'));
+enterSends($('text'), $('go')); $('tighten').addEventListener('click', tighten);
 $('text').addEventListener('input', () => { saveDraft(); mention(); });
 $('setup').addEventListener('click', e => { if (e.target === $('setup')) closeSetup(); });
 $('re-x').addEventListener('click', unreply);

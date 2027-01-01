@@ -489,6 +489,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         desk._line(agent)
         self._send(200, desk.changes(agent) if what == "changes" else {"log": desk.history(agent)})
 
+    def tighten(self, who, q, body):
+        self._operator_only(who)
+        to = body.get("to")
+        self._send(200, self.server.hub.tighten(body.get("text"), to if isinstance(to, list) else []))
+
     def phone(self, who, q, body):
         self._operator_only(who)
         ph = self.server.hub.phone
@@ -547,6 +552,7 @@ ROUTES = [
     ("GET", r"/api/files", Handler.file_list), ("GET", r"/api/files/(.+)", Handler.file_read), ("POST", r"/api/files", Handler.file_save),
     ("POST", r"/api/work/(gate|allow|refuse|on|stop|push|review|mine)", Handler.work), ("GET", r"/api/work/(changes|log)", Handler.work_read),
     ("POST", r"/api/show-folder", Handler.file_show), ("POST", r"/api/settings", Handler.settings), ("POST", r"/api/phone", Handler.phone),
+    ("POST", r"/api/tighten", Handler.tighten),
 ]
 
 
@@ -561,6 +567,7 @@ class Hub:
         from .phone import Phone
         from .runner import Runner
         from .store import Store
+        from .tighten import Tighten
         from .work import Desk, own_code
         self.cfg, self.started = cfg, time.time()
         self.store = Store(cfg.data / "lairiat.db", cfg.agents, cfg["lease_minutes"], cfg["max_attempts"], cfg["max_hops"])
@@ -575,6 +582,7 @@ class Hub:
         self.work, self.own_code = Desk(self), own_code()
         self.installer = Installer(self)
         self.phone = Phone(self)
+        self.tighten = Tighten(self)
         self.http = None
         self._stop = threading.Event()
 
@@ -630,6 +638,7 @@ class Hub:
         self.files.stop()
         self.runner.stop()
         self.phone.stop()
+        self.tighten.stop()
         self.live.stop()
         self.work.stop_all()
         if self.http:

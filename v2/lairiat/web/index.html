@@ -42,8 +42,10 @@
         <label class="switch"><input type="checkbox" id="need" checked><i></i>Needs an answer</label>
         <label class="switch" id="may-box" hidden><input type="checkbox" id="may" checked><i></i>May change code</label>
         <input id="project" list="projects" placeholder="Project" aria-label="Project" autocomplete="off"><datalist id="projects"></datalist>
+        <button type="button" id="tighten" title="Cleans up what you wrote, for you to read before you send it">Tighten</button>
         <button class="go" id="go">Send</button>
       </div>
+      <div id="tight" role="status" hidden></div>
       <p id="oops" role="alert"></p>
     </form>
   </section>

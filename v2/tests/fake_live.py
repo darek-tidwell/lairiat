@@ -53,6 +53,11 @@ def words(prompt):
         time.sleep(20)
     if "SLOW" in last:
         time.sleep(20)
+    if prompt.startswith("Rewrite the message"):
+        was = prompt.split("<<<MESSAGE\n")[1].split("\nMESSAGE>>>")[0]
+        note("tighten-" + mode, prompt)
+        time.sleep(0.6 if "TAKES-TIME" in was else 0)
+        return "", "" if "EMPTY" in was else "x" * 2000 if "LONG" in was else was if "CLEAR" in was else "Look at the file first." if "DROP" in was else "Please " + was
     if "You are reviewing code" in prompt or "reviewing" in seen:
         return ("CHANGES\n" if "REVIEW-TRIES" in prompt or "tried" in seen else "APPROVE\n"), f"{mode} read it"
     ready.append(1) if "SAY-READY" in prompt else None
