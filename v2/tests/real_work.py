@@ -50,6 +50,20 @@ READ, WRITE, EDIT, RUN = ("Read", "read_file"), ("Write", "write"), ("Edit", "se
 FIND, SEEK = ("Glob", "list_dir"), ("Grep", "grep")
 
 
+SAME = {"path": ("file_path",), "contents": ("content",), "old_str": ("old_string",), "new_str": ("new_string",), "old_text": ("old_string",), "new_text": ("new_string",), "glob_pattern": ("pattern",)}
+
+
+def fit(tools, name, args):
+    """The makers name the same argument differently from one version to the next, so go by what the tool says it takes."""
+    schema = tools.get(name) or {}
+    known = schema.get("properties") or args
+    out = {k: v for k, v in args.items() if k in known}
+    out.update({k: args[o] for k, olds in SAME.items() if k in known and k not in out for o in olds if o in args})
+    missing = [k for k in schema.get("required") or [] if k not in out]
+    assert not missing, (name, schema)
+    return out
+
+
 def turn(names, args, answer=None):
     """One request in which the model asks for one tool. Returns the command that was shown, if any."""
     model.results, shown, began = [], None, time.time()
@@ -57,8 +71,7 @@ def turn(names, args, answer=None):
 
     def pick(tools):
         used.append(next((n for n in names if n in tools), "?"))
-        known = (tools.get(used[0]) or {}).get("properties") or args
-        return used[0], {k: v for k, v in args.items() if k in known}
+        return used[0], fit(tools, used[0], args)
     model.pick = pick
     q = st.post("you", [agent], "go", kind="ask", work={agent})
     while st._ask(q["seq"], agent)["state"] not in ("done", "stuck"):
@@ -122,7 +135,7 @@ hub.cfg.agents[agent]["live"]["enabled"] = True          # a review comes unaske
 mine = hub.cfg.data / "code" / agent / "review"
 for names, args in ((READ, path(mine / "a.txt")), (WRITE, {"file_path": str(mine / "n.txt"), "content": "new"}), (RUN, {"command": "echo made > m.txt", "description": "make"}), (READ, path(home / "private.txt"))):
     model.results, began, used = [], time.time(), []
-    model.pick = lambda tools: (used.append(next((n for n in names if n in tools), "?")), (used[0], {k: v for k, v in args.items() if k in ((tools.get(used[0]) or {}).get("properties") or args)}))[1]
+    model.pick = lambda tools: (used.append(next((n for n in names if n in tools), "?")), (used[0], fit(tools, used[0], args)))[1]
     desk._save(author, reviews={})
     q = desk.ask_review(author)
     while st._ask(q["seq"], agent)["state"] not in ("done", "stuck"):
