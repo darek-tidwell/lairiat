@@ -442,6 +442,7 @@ class Line:
                 return 2
             if not self.start():
                 return 0.05
+        self.say("ready")
         todo = self.next_ask()
         if not todo:
             return 5
