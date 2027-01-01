@@ -222,7 +222,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif fresh:
                 last = fresh[-1][0]
                 out = "".join(f"id: {st.epoch}.{t}\nevent: {k}\ndata: {json.dumps(d, ensure_ascii=False)}\n\n" for t, k, d in fresh
-                              if (who == OPERATOR or k != "work") and (k not in ("message", "ask", "typing") or st.may_read(who, seat, d["seq"]))) or ": still here\n\n"
+                              if (who == OPERATOR or k not in ("work", "phone")) and (k not in ("message", "ask", "typing") or st.may_read(who, seat, d["seq"]))) or ": still here\n\n"
             else:
                 out = ": still here\n\n"
             self.wfile.write(out.encode("utf-8"))
@@ -489,6 +489,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         desk._line(agent)
         self._send(200, desk.changes(agent) if what == "changes" else {"log": desk.history(agent)})
 
+    def phone(self, who, q, body):
+        self._operator_only(who)
+        ph = self.server.hub.phone
+        if body.get("test"):
+            ph.send()
+            return self._send(200, ph.status())
+        self._send(200, ph.set(bool(body["on"]) if "on" in body else None, body.get("fresh") is True))
+
     def settings(self, who, q, body):
         self._operator_only(who)
         hub = self.server.hub
@@ -538,7 +546,7 @@ ROUTES = [
     ("GET", r"/api/history", Handler.mem_history), ("GET", r"/api/find", Handler.find),
     ("GET", r"/api/files", Handler.file_list), ("GET", r"/api/files/(.+)", Handler.file_read), ("POST", r"/api/files", Handler.file_save),
     ("POST", r"/api/work/(gate|allow|refuse|on|stop|push|review|mine)", Handler.work), ("GET", r"/api/work/(changes|log)", Handler.work_read),
-    ("POST", r"/api/show-folder", Handler.file_show), ("POST", r"/api/settings", Handler.settings),
+    ("POST", r"/api/show-folder", Handler.file_show), ("POST", r"/api/settings", Handler.settings), ("POST", r"/api/phone", Handler.phone),
 ]
 
 
@@ -550,6 +558,7 @@ class Hub:
         from .install import Installer
         from .live import Lines
         from .folder import Folder
+        from .phone import Phone
         from .runner import Runner
         from .store import Store
         from .work import Desk, own_code
@@ -565,6 +574,7 @@ class Hub:
         self.live = Lines(self)
         self.work, self.own_code = Desk(self), own_code()
         self.installer = Installer(self)
+        self.phone = Phone(self)
         self.http = None
         self._stop = threading.Event()
 
@@ -585,7 +595,7 @@ class Hub:
                                "last": p["last"], "live": p["waiting"] > 0, "how": p["how"], "seats": st.open_seats(n), **self.runner.status(n),
                                "line": self.live.lines[n].status() if n in self.live.lines else None})
         if who == OPERATOR:
-            now.update(work=self.work.everyone(), own_code=self.own_code)
+            now.update(work=self.work.everyone(), own_code=self.own_code, phone=self.phone.status())
         return {**now, "me": who, "operator_label": self.cfg["operator_label"], "agents": agents,
                 "projects": self.cfg["projects"], "bridge": str(self.cfg.bridge), "version": __version__}
 
@@ -602,7 +612,7 @@ class Hub:
 
     def start(self, port=None):
         self.http = Server(self, self.cfg["port"] if port is None else port)
-        for fn in (self.http.serve_forever, self._sweeper, self.files.run, self.runner.run):
+        for fn in (self.http.serve_forever, self._sweeper, self.files.run, self.runner.run, self.phone.run):
             threading.Thread(target=fn, daemon=True).start()
         self.live.start()
         self.work.start()
@@ -619,6 +629,7 @@ class Hub:
         self._stop.set()
         self.files.stop()
         self.runner.stop()
+        self.phone.stop()
         self.live.stop()
         self.work.stop_all()
         if self.http:

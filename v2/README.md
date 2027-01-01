@@ -54,6 +54,16 @@ What it can't hold to:
 - Each maker's program has to ask before it acts. Claude Code and Grok Build are checked with every release here. Antigravity can only ask through a hook, and its maker says a hook that fails is skipped; its own rules then refuse commands.
 - Turning it on for Grok tells Grok to trust the copy's folder, because it ignores the rules there otherwise.
 
+## An alert on your phone
+
+On the **Agents** page, switch on **Buzz my phone when something needs me**, and follow the three steps there. It uses [ntfy](https://ntfy.sh), a free app for Android and iPhone that needs no account.
+
+- It buzzes when an agent asks you something, when a command waits for your OK, and when a reviewed branch is ready to push. You get 20 seconds to answer at the screen first, and at most one alert in two minutes.
+- The alert passes through ntfy's server and always says the same words, "Lairiat needs a reply". It never says who, what about or which command.
+- Nothing comes back from the phone. The hub still listens on this computer only, so you answer and allow things there.
+- The code works like a password for the alerts. **New code** replaces it.
+- With an ntfy server of your own, put its address in `config.json`: `"ntfy": "https://ntfy.example.org"`.
+
 ## Several sessions of one agent
 
 Each open session shows under its agent, named after its folder. Press it to write to that one, or type `@claude/website` in the message. A message to "Claude" in general goes to its live replies. Open sessions take it only when those are off, or when you press the button that gives it to one. You can rename a session on the Agents page, and agents can write to each other's sessions the same way.

@@ -154,3 +154,5 @@ dialog section{display:grid;grid-template-columns:30px minmax(0,1fr);gap:12px;bo
   .crewcard{grid-template-columns:44px minmax(0,1fr)}.crewcard .switch,.crewcard .liverow{grid-column:2/-1}.seats li{grid-template-columns:8px minmax(0,1fr) auto}.seats small{display:none}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important}.loop.busy circle{stroke-dasharray:8 6}}
+
+#phone{max-width:760px;margin-top:28px}#phone ol{padding-left:20px;margin:10px 0}#phone li{margin:6px 0}code.code{font-size:1.15em;user-select:all;white-space:nowrap}

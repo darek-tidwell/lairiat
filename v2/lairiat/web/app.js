@@ -2,7 +2,7 @@
 {
 const $ = id => document.getElementById(id);
 const S = {agents: new Map(), msgs: new Map(), asks: new Map(), pages: [], projects: [], me: 'you', label: 'You', view: 'talk',
-  to: new Set(), re: null, only: '', who: '', q: '', found: null, newer: 0, page: null, bridge: '', waiting: [], files: [], where: '', setup: null, writing: new Map(), began: 0, wanted: new Set(), work: new Map(), own: ''};
+  to: new Set(), re: null, only: '', who: '', q: '', found: null, newer: 0, page: null, bridge: '', waiting: [], files: [], where: '', setup: null, writing: new Map(), began: 0, wanted: new Set(), work: new Map(), own: '', phone: {}};
 const OPEN = ['waiting', 'seen', 'working', 'stuck'];
 
 /* ---- small helpers ---- */
@@ -398,8 +398,21 @@ async function drawAgents() {
   const ask = 'Notification' in window && Notification.permission === 'default' && h('div.row', {}, h('button', {type: 'button', onclick: async () => { await Notification.requestPermission(); drawAgents(); }}, 'Alert me on this computer when something needs me'));
   const win = S.setup?.at_sign_in, boot = h('input', {type: 'checkbox'});
   boot.checked = win === 'on'; boot.addEventListener('change', () => setUp('/api/setup', {agent: 'windows', on: boot.checked}));
-  $('agents').replaceChildren(h('h2', {}, 'Agents'), win && win !== 'missing' ? h('label.switch', {}, boot, h('i'), 'Start Lairiat when I sign in to Windows') : '', h('p.none', {}, 'Live replies keep each agent’s own program open and signed in, so it answers right away. They use your plan’s limits, only when you ask something, and never an API key.'), h('div', {}, cards), ask || '',
+  $('agents').replaceChildren(h('h2', {}, 'Agents'), win && win !== 'missing' ? h('label.switch', {}, boot, h('i'), 'Start Lairiat when I sign in to Windows') : '', h('p.none', {}, 'Live replies keep each agent’s own program open and signed in, so it answers right away. They use your plan’s limits, only when you ask something, and never an API key.'), h('div', {}, cards), ask || '', phoneBox(),
     h('p.none', {}, 'An agent that only works with files can use ', h('code', {}, S.bridge), '.'));
+}
+function phoneBox() {
+  const p = S.phone, say = h('p.bad', {role: 'alert'}, p.last && !p.last.ok ? p.last.why : ''), box = h('input', {type: 'checkbox'});
+  const send = async (b, el) => { say.textContent = ''; if (el) el.disabled = true; try { S.phone = await api('POST', '/api/phone', b); $('phone').replaceWith(phoneBox()); } catch (e) { say.textContent = e.message; box.checked = !!p.on; if (el) el.disabled = false; } };
+  box.checked = !!p.on; box.addEventListener('change', () => send({on: box.checked}));
+  return h('div', {id: 'phone'}, h('h2', {}, 'Phone'), h('label.switch', {}, box, h('i'), 'Buzz my phone when something needs me'),
+    h('p.none', {}, 'Uses ntfy, a free app with no account. The alert passes through ntfy’s server and only ever says “Lairiat needs a reply”. You answer here, on this computer.'),
+    p.on ? [h('ol', {}, h('li', {}, 'Install ', h('b', {}, 'ntfy'), ' on your phone, from Google Play or the App Store.'),
+      h('li', {}, 'In it, tap ', h('b', {}, '+'), ' and type this code as the topic: ', h('code.code', {}, p.code)), h('li', {}, 'Press ', h('b', {}, 'Send a test'), ' here.')),
+      h('p.none', {}, 'Keep the code to yourself: whoever has it gets the same buzz. “New code” makes the old one useless.'),
+      h('div.row', {}, h('button.go', {type: 'button', onclick: e => send({test: true}, e.target)}, 'Send a test'), h('button', {type: 'button', onclick: e => copy(p.code, e.target)}, 'Copy the code'),
+        h('button', {type: 'button', onclick: e => send({fresh: true}, e.target)}, 'New code')),
+      p.last?.ok ? h('p', {}, `Last alert sent at ${clock(p.last.at)}.`) : null] : null, say);
 }
 function seatName(a, s, say) {
   const box = h('input', {value: s.name, maxlength: 24, 'aria-label': `Name of this ${a.label} session`});
@@ -650,6 +663,7 @@ const HEAR = {
     if (S.view === 'code') { if (still && line && t.work.ask) line.textContent = t.work.doing || 'Working'; else if (!$('code').contains(document.activeElement?.matches('input:not([type=checkbox])') ? document.activeElement : null)) drawCode(); } },
   setup: async () => { await loadSetup(); drawSetup(); settle(); },
   memory: loadMemory, files: loadMemory,
+  phone: p => { S.phone = p; if (S.view === 'agents') $('phone')?.replaceWith(phoneBox()); },
   setting: s => { if (s.k === 'paused') { S.paused = $('pause').checked = s.v; settle(); for (const q of S.asks.values()) if (q.state === 'waiting') redrawMsg(q.seq); } },
   reload: () => start(),
 };
@@ -669,7 +683,7 @@ async function start() {
   try { d = await api('GET', '/api/bootstrap'); } catch (e) { link(e.message, true); return void setTimeout(start, 2000); }
   S.agents = new Map(d.agents.map(a => [a.name, a])); S.msgs = new Map(d.messages.map(m => [m.seq, m]));
   S.asks = new Map(d.requests.map(a => [`${a.seq}:${a.agent}`, a])); S.pages = d.memory; S.waiting = d.waiting; S.me = d.me; S.label = d.operator_label; S.paused = $('pause').checked = d.paused; S.bridge = d.bridge;
-  S.work = new Map(Object.entries(d.work || {})); S.own = d.own_code || '';
+  S.work = new Map(Object.entries(d.work || {})); S.own = d.own_code || ''; S.phone = d.phone || {};
   S.began = d.began; S.wanted = new Set(d.wanted); S.writing = new Map((d.writing || []).map(t => [`w${t.seq}-${t.agent}`, t.text]));
   S.projects = [...new Set([...d.projects, ...d.messages.map(m => m.project)].filter(Boolean))];
   if (!S.ready) {
