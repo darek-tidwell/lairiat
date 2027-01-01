@@ -154,6 +154,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not who:
                 self.close_connection = True
                 return self._send(401, {"error": "No key. Agents send Authorization: Bearer <key>; the screen signs in by itself."})
+            if method == "PUT" and path.startswith("/api/files/"):
+                return self._upload(who, path[11:])
             body = self._body() if method != "GET" else {}
             for m, rx, fn in ROUTES:
                 hit = m == method and re.fullmatch(rx, path)
@@ -389,13 +391,69 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._send(200, hub.setup())
 
     def mem_list(self, who, q, body):
-        self._send(200, {"pages": self.server.hub.store.memory_list()})
+        self._send(200, {"pages": self.server.hub.store.notes.list(who), **({"waiting": self.server.hub.store.notes.waiting()} if who == OPERATOR else {})})
 
     def mem_read(self, who, q, body, path):
-        self._send(200, self.server.hub.store.memory_read(path))
+        self._send(200, self.server.hub.store.notes.read(path, who))
 
     def mem_write(self, who, q, body, path):
-        self._send(200, self.server.hub.store.memory_write(who, path, str(body.get("body") or ""), body.get("if_version")))
+        self._send(200, self.server.hub.store.notes.write(who, path, str(body.get("body") or ""), body.get("if_version"), body.get("source"), body.get("check_by")))
+
+    def mem_settle(self, who, q, body, what):
+        """What only the person decides about shared notes and files."""
+        self._operator_only(who)
+        hub = self.server.hub
+        notes, path, v = hub.store.notes, str(body.get("path") or ""), body.get("version")
+        if what in ("keep", "discard"):
+            notes.settle(str(body.get("kind") or "note"), path, str(body.get("by") or ""), body.get("at"), what == "keep", v, hub.folder)
+        elif what == "confirm":
+            notes.confirm(path, v)
+        elif what == "remove":
+            notes.remove(path, v)
+        else:
+            return self._send(200, {"count": notes.set_aside(str(body.get("agent") or ""))})
+        self._send(200, {"ok": True})
+
+    def mem_history(self, who, q, body):
+        self._operator_only(who)
+        self._send(200, {"versions": self.server.hub.store.notes.history(q.get("path"))})
+
+    def find(self, who, q, body):
+        """Messages, notes and shared files that hold these words."""
+        hub, words = self.server.hub, str(q.get("q") or "").strip()
+        if not words:
+            raise Refused("Say what to look for.")
+        n = max(1, min(int(q.get("limit") or 20), 100))
+        self._send(200, {"messages": hub.store.messages(q=words, limit=n), "notes": hub.store.notes.find(words), "files": hub.folder.find(words)})
+
+    def file_list(self, who, q, body):
+        self._send(200, {"files": self.server.hub.folder.list(), "where": str(self.server.hub.folder.root)})
+
+    def file_read(self, who, q, body, name):
+        self._send(200, self.server.hub.folder.read(name, q.get("offset")))
+
+    def file_save(self, who, q, body):
+        if who == OPERATOR:
+            raise Refused("Add your own files on the screen or in the folder.")
+        self._send(200, self.server.hub.folder.save(who, body.get("name"), body.get("text")))
+
+    def file_show(self, who, q, body):
+        self._operator_only(who)
+        self.server.hub.folder.show_on_screen()
+        self._send(200, {"ok": True})
+
+    def _upload(self, who, name):
+        """The bytes of a file from the screen, straight into the folder."""
+        self.close_connection = True                      # a refusal leaves the rest of the bytes unread
+        self._operator_only(who)
+        try:
+            n = int(self.headers.get("Content-Length") or "")
+        except ValueError:
+            raise Refused("How long is the file?", 411)
+        name = self.server.hub.folder.upload(name, self.rfile, n)
+        with self.server.hub.store.cond:
+            self.server.hub.store._emit("files", {})
+        self._send(200, {"path": name})
 
     def settings(self, who, q, body):
         self._operator_only(who)
@@ -442,7 +500,10 @@ ROUTES = [
     ("POST", r"/api/(install|skip|open)", Handler.install),
     ("POST", r"/api/beat", Handler.beat), ("GET", r"/api/unread", Handler.unread), ("GET", r"/api/brief", Handler.brief),
     ("GET", r"/api/memory", Handler.mem_list), ("GET", r"/api/memory/(.+)", Handler.mem_read),
-    ("PUT", r"/api/memory/(.+)", Handler.mem_write), ("POST", r"/api/settings", Handler.settings),
+    ("PUT", r"/api/memory/(.+)", Handler.mem_write), ("POST", r"/api/notes/(keep|discard|confirm|remove|aside)", Handler.mem_settle),
+    ("GET", r"/api/history", Handler.mem_history), ("GET", r"/api/find", Handler.find),
+    ("GET", r"/api/files", Handler.file_list), ("GET", r"/api/files/(.+)", Handler.file_read), ("POST", r"/api/files", Handler.file_save),
+    ("POST", r"/api/show-folder", Handler.file_show), ("POST", r"/api/settings", Handler.settings),
 ]
 
 
@@ -453,6 +514,7 @@ class Hub:
         from .files import FileDoor
         from .install import Installer
         from .live import Lines
+        from .folder import Folder
         from .runner import Runner
         from .store import Store
         self.cfg, self.started = cfg, time.time()
@@ -462,6 +524,7 @@ class Hub:
         for h in cfg.values.get("webhooks") or {}:
             cfg.key("hook-" + h)
         self.files = FileDoor(self)
+        self.folder = Folder(self)
         self.runner = Runner(self)
         self.live = Lines(self)
         self.installer = Installer(self)
@@ -475,7 +538,7 @@ class Hub:
         st = self.store
         with st.cond:
             now = {"epoch": st.epoch, "tick": st.ticks, "messages": st.messages(limit=200), "requests": st.asks(),
-                   "memory": st.memory_list(), "paused": bool(st.setting("paused")), "began": self.live.began,
+                   "memory": st.notes.list(who), "waiting": st.notes.waiting() if who == OPERATOR else [], "paused": bool(st.setting("paused")), "began": self.live.began,
                    "wanted": sorted(self.live.wanted),
                    "writing": [{"seq": s, "agent": a, "text": t} for (s, a), t in st.writing.items()]}
             agents = []

@@ -75,6 +75,10 @@ To change an agent, put only what differs in `config.json` in the data folder, t
 
 `cwd` lets it read that project. Think before you widen what it may do: nobody is watching a live agent.
 
+## The tools an agent gets
+
+`hub_ask`, `hub_send`, `hub_search` and `hub_who` are for messages. `hub_memory` and `hub_memory_save` read and write shared notes, and `hub_files` and `hub_file_save` do the same for the shared folder. A session you open yourself also has `hub_wait`, `hub_reply`, `hub_claim`, `hub_cant`, `hub_name` and `hub_unread`.
+
 ## An agent of your own
 
 Give it a program that the hub starts once for each request, then turn on "Wake when asked" on the Agents page. The program reads the request from standard input and prints one JSON object:

@@ -126,6 +126,10 @@ dialog section{display:grid;grid-template-columns:30px minmax(0,1fr);gap:12px;bo
 #pages{display:grid;grid-template-columns:240px minmax(0,1fr);gap:24px;flex:1;min-height:0;align-items:start}
 #pages li button{width:100%;text-align:start;padding:8px 12px}#pages li button:hover{background:var(--soft)}#pages li button[aria-current=true]{background:var(--soft);font-weight:600}
 #pages small{display:block;font-size:13px;color:var(--dim);font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#shelf{display:grid;gap:8px;align-content:start}#shelf h3{font-size:14px;font-weight:650;margin-top:10px}#shelf h3:first-child{margin-top:0}
+#memory pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:15px;max-height:46vh;overflow-y:auto;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+#held{display:grid;gap:12px;margin-bottom:20px;max-width:760px}.said{color:var(--red)}#memory .bad{color:var(--red)}#memory summary{cursor:pointer;padding:4px 0}
+.mark{background:var(--brass-bg);border-radius:8px;padding:8px 12px}.by{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:14px;color:var(--dim)}.version{display:grid;gap:6px;margin-top:12px}
 #page{display:grid;gap:12px;max-width:760px}#page textarea{min-height:46vh;width:100%;font-size:16px;line-height:1.55}
 
 @media(max-width:1120px){body{grid-template-columns:196px minmax(0,1fr) 264px}}

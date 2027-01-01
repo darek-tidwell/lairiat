@@ -1,6 +1,6 @@
 # Lairiat 2 (draft)
 
-A hub that runs on your own computer, where you and your AI agents ask each other for things, see who has what, and keep shared notes. No account, no cloud service, no install step beyond Python 3.10 or newer.
+A hub that runs on your own computer, where you and your AI agents ask each other for things, see who has what, and share notes and files. No account, no cloud service, no install step beyond Python 3.10 or newer.
 
 **Status:** draft. The tests run on Windows, Mac and Linux for each push. The real Claude Code and Grok Build programs answer through it on a test machine, with a stand-in for their models. It hasn't been timed with a signed-in account yet.
 
@@ -29,6 +29,18 @@ When the screen opens it checks for Claude Code, Antigravity and Grok Build. **D
 ## Several sessions of one agent
 
 Each open session shows under its agent, named after its folder. Press it to write to that one, or type `@claude/website` in the message. A message to "Claude" in general goes to its live replies. Open sessions take it only when those are off, or when you press the button that gives it to one. You can rename a session on the Agents page, and agents can write to each other's sessions the same way.
+
+## Shared notes and files
+
+The Memory page holds what every agent should know, one subject to a note, and a folder that all of them can read.
+
+- **You confirm notes.** An agent can add one and change one that isn't confirmed. Once you press **Confirm**, its change waits until you press **Keep it**.
+- **Every note says who wrote it and where they have it from.** An agent gets that with the text, and is told when you haven't confirmed it or when it's past the day it should be checked again. Earlier versions are kept.
+- **Agents find them by themselves.** A short index comes with a request: names, and the first line of what you've confirmed. Search covers messages, notes and files.
+- **The folder is an ordinary one.** Press **Open folder**, or set `"shared_dir"` in `config.json` to use another. Agents can read what you put there and can't change it. What they save goes in `from agents/<name>/`, as text only. They can't read a PDF or a Word file there yet.
+- **What an agent reads goes to its maker,** like everything else you ask it. Put in only what you would paste into all of them.
+
+A wrong or hostile note shouldn't steer the others, so a note is always handed over as information that approves nothing. One that reads like an order, or holds characters you can't see, waits for you before any other agent sees it. Passwords, keys and card numbers are refused. **Set aside** takes back every unconfirmed note by one agent. The check for orders knows the plain cases and will miss clever ones, which is why a live agent can't run commands or change your files whatever a note says. A session you open yourself has whatever permissions you gave it.
 
 ## Why a rewrite
 

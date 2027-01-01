@@ -23,6 +23,7 @@ DEFAULTS = {
     "operator_label": "You",
     "projects": ["General"],
     "bridge_dir": "",                # empty: <data>/bridge
+    "shared_dir": "",                # empty: <data>/shared. The folder every agent can read
     "lease_minutes": 10,             # an agent that picks up a request and goes silent loses it after this
     "max_attempts": 3,
     "max_hops": 6,                   # agent-to-agent requests in a row before the hub asks the human

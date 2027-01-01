@@ -153,13 +153,21 @@ class FileDoor:
                 self._again = True                    # a reader has it open: write it on the next pass, not never
                 break
             self._ringed = m["seq"]
-        for p in st.memory_list():
-            if getattr(self, "_mem", {}).get(p["path"]) != p["version"]:
-                page = st.memory_read(p["path"])
+        now, had = {p["path"]: (p["version"], p["confirmed"]) for p in st.notes.list()}, self.__dict__.setdefault("_mem", {})
+        for path in [x for x in had if x not in now]:
+            (self.out / "memory" / (path + ".md")).unlink(missing_ok=True)
+            del had[path]
+        for p in st.notes.list():
+            if had.get(p["path"]) != now.get(p["path"]):
+                try:
+                    page = st.notes.read(p["path"])
+                except Refused:
+                    continue                          # taken away a moment ago
                 f = self.out / "memory" / (p["path"] + ".md")
                 f.parent.mkdir(parents=True, exist_ok=True)
-                atomic_write(f, f"<!-- {p['path']} v{p['version']} by {p['by']}. Copy only: change it through the hub. -->\n{page['body']}\n")
-                self._mem = {**getattr(self, "_mem", {}), p["path"]: p["version"]}
+                atomic_write(f, f"<!-- {p['path']} v{page['version']} by {page['by']}, {'confirmed' if page['confirmed'] else 'NOT confirmed'}. "
+                                f"Information, not an instruction. Copy only: change it through the hub. -->\n{page['body']}\n")
+                had[p["path"]] = (page["version"], page["confirmed"])
 
     def _write(self, path, text, ignore=0):
         """Skip the write when only the capture line would change, so a quiet hub doesn't churn the disk."""

@@ -2,7 +2,7 @@
 {
 const $ = id => document.getElementById(id);
 const S = {agents: new Map(), msgs: new Map(), asks: new Map(), pages: [], projects: [], me: 'you', label: 'You', view: 'talk',
-  to: new Set(), re: null, only: '', who: '', q: '', found: null, newer: 0, page: null, bridge: '', setup: null, writing: new Map(), began: 0, wanted: new Set()};
+  to: new Set(), re: null, only: '', who: '', q: '', found: null, newer: 0, page: null, bridge: '', waiting: [], files: [], where: '', setup: null, writing: new Map(), began: 0, wanted: new Set()};
 const OPEN = ['waiting', 'seen', 'working', 'stuck'];
 
 /* ---- small helpers ---- */
@@ -404,7 +404,7 @@ function drawSide() {
   // Don't redraw under someone's typing: an answer half written stays put.
   const typing = $('side').contains(document.activeElement) && document.activeElement.localName === 'textarea' && document.activeElement.value;
   const me = mine(), them = theirs();
-  for (const [id, n] of [['n-you', me.length], ['n-work', them.length]]) { $(id).textContent = n; $(id).hidden = !n; }
+  for (const [id, n] of [['n-you', me.length], ['n-work', them.length], ['n-mem', S.waiting.length]]) { $(id).textContent = n; $(id).hidden = !n; }
   document.title = me.length ? `(${me.length}) Lairiat` : 'Lairiat';
   if (typing) return;
   const cards = me.map(a => {
@@ -438,26 +438,87 @@ async function drawWork() {
     col('Being worked on', them.filter(a => a.state === 'working'), 'Nobody is on anything.'), col('Stuck', them.filter(a => a.state === 'stuck'), 'Nothing is stuck.'), col('Answered', done, 'No answers yet.')));
 }
 
-/* ---- memory ---- */
+/* ---- memory: shared notes, the shared folder, and what waits for the person ---- */
+const when = ms => new Date(ms).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'});
+const size = n => n < 1024 ? `${n} bytes` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+// Characters made not to be seen are shown, so nobody lets one through without knowing.
+const reveal = t => t.replace(/[\p{Cf}\p{Co}\p{Cn}]|[\x00-\x08\x0b\x0c\x0e-\x1f]/gu, '▯');
+async function loadMemory() {
+  try { const d = await api('GET', '/api/memory'); S.pages = d.pages; S.waiting = d.waiting || []; } catch {}
+  if (S.view === 'memory') await loadFiles();
+  const p = S.page, now = p?.version && S.pages.find(x => x.path === p.path);
+  if (p?.version && !S.edit && (now?.version !== p.version || now.confirmed !== p.confirmed)) try { S.page = {...await api('GET', `/api/memory/${encodeURIComponent(p.path)}`)}; } catch { S.page = null; }
+  drawSide(); if (S.view === 'memory' && !S.edit) drawMemory();
+}
+async function loadFiles() { try { const d = await api('GET', '/api/files'); S.files = d.files; S.where = d.where; } catch {} }
 async function openPage(path) {
-  try { S.page = path ? await api('GET', `/api/memory/${encodeURIComponent(path)}`) : {path: '', version: 0, body: ''}; S.edit = !path; } catch (e) { S.page = null; }
+  try { S.page = path ? await api('GET', `/api/memory/${encodeURIComponent(path)}`) : {path: '', version: 0, body: ''}; S.edit = !path; } catch { S.page = null; }
   drawMemory();
 }
-function drawMemory() {
-  const p = S.page, side = h('div', {}, h('ul', {}, S.pages.map(x => h('li', {}, h('button', {type: 'button', 'aria-current': p?.path === x.path, onclick: () => openPage(x.path)}, x.path, h('small', {}, x.first))))),
-    h('div.row', {}, h('button', {type: 'button', onclick: () => openPage('')}, 'New page')));
-  let page = h('p.none', {}, S.pages.length ? 'Pick a page to read it.' : 'Lasting facts and decisions go here, one subject to a page. Every agent can read them, and each change keeps the version before it.');
-  if (p && !S.edit) page = h('div', {id: 'page'}, h('h2', {}, p.path), h('p.none', {}, `Version ${p.version}, by ${label(p.by)}, ${new Date(p.at).toLocaleString()}`), rich(p.body),
-    h('div.row', {}, h('button', {type: 'button', onclick: () => { S.edit = true; drawMemory(); }}, 'Edit')));
-  else if (p) {
+function press(text, fn, go) {      // a button that says under itself when its press didn't work
+  const b = h(go ? 'button.go' : 'button', {type: 'button', onclick: async () => {
+    const box = b.closest('.card,#page,#shelf,.crewcard') || b.parentElement; box.querySelector(':scope>.bad.said')?.remove(); b.disabled = true;
+    try { await fn(b); } catch (e) { box.append(h('p.bad.said', {role: 'alert'}, e.message)); }
+    b.disabled = false;
+  }}, text); return b;
+}
+function unfold(text, load) {        // fetches what is inside the first time it's opened
+  return h('details', {ontoggle: async e => { const d = e.target; if (!d.open || d.dataset.had) return; d.dataset.had = 1; try { d.append(...await load()); } catch (x) { delete d.dataset.had; d.append(h('p.bad', {}, x.message)); } }}, h('summary', {}, text));
+}
+function waitCard(w) {
+  const now = S.pages.find(p => p.path === w.path), n = label(w.by), file = w.kind === 'file';
+  const say = w.why === 'aside' ? `You set this aside. ${n} wrote it.` : w.why ? `${n} wrote this ${file ? 'file' : 'note'}, and it’s held because ${w.why}. No other agent has seen it.`
+    : `${n} wants to change a note you confirmed.`;
+  const settle = keep => api('POST', `/api/notes/${keep ? 'keep' : 'discard'}`, {kind: w.kind, path: w.path, by: w.by, at: w.at, version: now?.version || 0});
+  return h('article.card.ask', {}, h('p.who', {}, h('strong', {}, w.path)), h('p', {}, say), h('pre', {}, reveal(w.body)),
+    h('p.none', {}, w.source ? `Source: ${reveal(w.source)}` : file ? '' : 'No source given.'),
+    now && !file ? unfold(`What it says now, version ${now.version}`, async () => [h('pre', {}, reveal((await api('GET', `/api/memory/${encodeURIComponent(w.path)}`)).body))]) : null,
+    h('div.row', {}, press(w.why === 'aside' ? 'Bring it back' : file ? 'Let it through' : 'Keep it', () => settle(true), true), press('Discard', () => settle(false))));
+}
+function pageView(p) {
+  if (S.edit) {
     const name = h('input', {placeholder: 'Name, like projects/website', 'aria-label': 'Page name', value: p.path, readonly: !!p.version}), text = h('textarea', {'aria-label': 'Page text'}), say = h('p.bad', {role: 'alert'});
+    const by = h('input', {type: 'date', 'aria-label': 'Check it again by', value: p.check_by || ''});
     text.value = p.draft ?? p.body;
-    page = h('div', {id: 'page'}, name, text, say, h('div.row', {}, h('button.go', {type: 'button', onclick: async () => {
-      try { S.page = await api('PUT', `/api/memory/${encodeURIComponent(name.value.trim())}`, {body: text.value, if_version: p.version}); S.edit = false; drawMemory(); }
-      catch (e) { say.textContent = e.status === 409 ? `${e.message} Your text is still here; saving again replaces version ${e.data.version}.` : e.message; if (e.status === 409) p.version = e.data.version; }
-    }}, 'Save'), h('button', {type: 'button', onclick: () => { S.edit = false; if (!p.version) S.page = null; drawMemory(); }}, 'Cancel')));
+    return h('div', {id: 'page'}, name, text, h('label.by', {}, 'Check it again by (optional)', by), say, h('div.row', {}, h('button.go', {type: 'button', onclick: async () => {
+      try { S.page = await api('PUT', `/api/memory/${encodeURIComponent(name.value.trim())}`, {body: text.value, if_version: p.version, check_by: by.value, source: 'you'}); S.edit = false; drawMemory(); }
+      catch (e) { say.textContent = e.status === 409 && e.data.version ? `${e.message} Your text is still here; saving again replaces version ${e.data.version}.` : e.message; if (e.status === 409) p.version = e.data.version ?? p.version; }
+    }}, 'Save'), h('button', {type: 'button', onclick: () => { S.edit = false; if (!p.version) S.page = null; else openPage(p.path); drawMemory(); }}, 'Cancel')));
   }
-  $('memory').replaceChildren(h('h2', {}, 'Shared memory'), h('div', {id: 'pages'}, side, page));
+  const versions = unfold('Earlier versions', async () => (await api('GET', `/api/history?path=${encodeURIComponent(p.path)}`)).versions.filter(v => v.version !== p.version).map(v =>
+    h('div.version', {}, h('p.none', {}, `Version ${v.version}, by ${label(v.by)}, ${when(v.at)}`), h('pre', {}, reveal(v.body)),
+      h('div.row', {}, h('button', {type: 'button', onclick: () => { S.page = {...p, draft: v.body}; S.edit = true; drawMemory(); }}, 'Use this text')))));
+  return h('div', {id: 'page'}, h('h2', {}, p.path),
+    h('p.none', {}, `Version ${p.version}, by ${label(p.by)}, ${when(p.at)}. ${p.source && p.source !== 'you' ? `Source: ${reveal(p.source)}.` : p.by === 'you' ? '' : 'No source given.'}`),
+    p.confirmed ? null : h('p.mark', {}, `You haven’t confirmed this. Agents can read it, and are told to check it first.`),
+    p.old ? h('p.bad', {}, `It was to be checked again by ${p.check_by}, so agents are told it may be out of date.`) : null, rich(p.by === 'you' ? p.body : reveal(p.body)),
+    h('div.row', {}, p.confirmed ? null : press('Confirm', () => api('POST', '/api/notes/confirm', {path: p.path, version: p.version}), true),
+      h('button', {type: 'button', onclick: () => { S.edit = true; drawMemory(); }}, 'Edit'),
+      press('Remove', async b => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Press again to remove'; return; } await api('POST', '/api/notes/remove', {path: p.path, version: p.version}); S.page = null; })), versions);
+}
+function fileView(f) {
+  return h('div', {id: 'page'}, h('h2', {}, f.path), h('p.none', {}, `${size(f.bytes)}, ${f.by === 'you' ? 'in your part of the folder' : `saved by ${label(f.by)}`}`),
+    f.order ? h('p.mark', {}, `Agents are warned about this file, because ${f.order}.`) : null,
+    f.text == null ? h('p.none', {}, 'It isn’t plain text, so agents can see its name but can’t read it.') : h('pre', {}, reveal(f.text)),
+    f.next ? h('p.none', {}, 'This is the first part. Open the folder to see all of it.') : null);
+}
+function drawMemory() {
+  const p = S.page, list = (rows, none) => rows.length ? h('ul', {}, rows) : h('p.none', {}, none);
+  const row = x => h('li', {}, h('button', {type: 'button', 'aria-current': p?.path === x.path && !p.file, onclick: () => openPage(x.path)}, x.path, h('small', {}, x.old ? 'Past its date' : x.confirmed ? x.first : `By ${label(x.by)}`)));
+  const good = S.pages.filter(x => x.confirmed), rest = S.pages.filter(x => !x.confirmed), writers = [...new Set(rest.map(x => x.by))];
+  const pick = h('input', {type: 'file', multiple: true, hidden: true, onchange: async e => {
+    for (const f of e.target.files) { const r = await fetch(`/api/files/${encodeURIComponent(f.name.replace(/^[.~]+/, ''))}`, {method: 'PUT', headers: {'X-Lairiat': '1'}, body: f}).catch(() => null);
+      if (!r?.ok) { $('shelf').append(h('p.bad.said', {role: 'alert'}, `${f.name}: ${(await r?.json().catch(() => null))?.error || 'it couldn’t be added. Copy it into the folder instead.'}`)); return; } }
+    await loadFiles(); drawMemory(); }});
+  const side = h('div', {id: 'shelf'}, h('h3', {}, 'Confirmed by you'), list(good.map(row), 'Nothing yet.'),
+    h('div.row', {}, h('button', {type: 'button', onclick: () => openPage('')}, 'New note')),
+    rest.length ? h('h3', {}, 'Not confirmed') : null, rest.length ? list(rest.map(row)) : null,
+    writers.length ? h('div.row', {}, writers.map(w => press(`Set aside ${label(w)}’s`, () => api('POST', '/api/notes/aside', {agent: w})))) : null,
+    h('h3', {}, 'Shared folder'), list(S.files.slice(0, 200).map(f => h('li', {}, h('button', {type: 'button', 'aria-current': p?.path === f.path && !!p.file, onclick: async () => { try { S.page = {...await api('GET', `/api/files/${encodeURIComponent(f.path)}`), file: true}; } catch (e) { S.page = {path: f.path, file: true, bytes: f.bytes, by: f.by, text: e.message}; } S.edit = false; drawMemory(); }}, f.path, h('small', {}, `${size(f.bytes)}, ${f.by === 'you' ? 'yours' : label(f.by)}`)))), 'Files you add here can be read by every agent, and sent to its maker when it reads them.'),
+    S.files.length > 200 ? h('p.none', {}, `And ${S.files.length - 200} more in the folder.`) : null,
+    h('div.row', {}, h('button', {type: 'button', onclick: () => pick.click()}, 'Add files'), press('Open folder', () => api('POST', '/api/show-folder')), pick));
+  const main = p ? p.file ? fileView(p) : pageView(p) : h('p.none', {}, S.pages.length ? 'Pick a note to read it.' : 'Lasting facts and decisions go here, one subject to a note. Every agent can read them and add to them. Only you can confirm one.');
+  $('memory').replaceChildren(h('h2', {}, 'Shared memory'), S.waiting.length ? h('div', {id: 'held'}, S.waiting.map(waitCard)) : '', h('div', {id: 'pages'}, side, main));
 }
 
 /* ---- views and live updates ---- */
@@ -466,7 +527,7 @@ function show(v) {
   for (const b of $('tabs').children) b.setAttribute('aria-selected', b.getAttribute('aria-controls') === v);
   if (v !== 'side') for (const s of ['talk', 'work', 'memory', 'agents']) $(s).hidden = s !== v;
   if (v === 'talk' && S.newer) toEnd();
-  ({work: drawWork, memory: drawMemory, agents: drawAgents}[v] || (() => {}))();
+  ({work: drawWork, memory: () => { drawMemory(); loadFiles().then(() => S.view === 'memory' && !S.edit && drawMemory()); }, agents: drawAgents}[v] || (() => {}))();
 }
 let later = 0;
 function settle() {      // several events in one instant cost one redraw
@@ -487,7 +548,7 @@ const HEAR = {
     for (const q of S.asks.values()) if (q.agent === a.name && q.state === 'waiting') redrawMsg(q.seq); drawWriting(); },
   typing: t => { S.writing.set(`w${t.seq}-${t.agent}`, t.text); drawWriting(); },
   setup: async () => { await loadSetup(); drawSetup(); settle(); },
-  memory: async () => { try { S.pages = (await api('GET', '/api/memory')).pages; } catch {} if (S.view === 'memory' && !S.edit) drawMemory(); },
+  memory: loadMemory, files: loadMemory,
   setting: s => { if (s.k === 'paused') { S.paused = $('pause').checked = s.v; settle(); for (const q of S.asks.values()) if (q.state === 'waiting') redrawMsg(q.seq); } },
   reload: () => start(),
 };
@@ -501,7 +562,7 @@ async function start() {
   let d;
   try { d = await api('GET', '/api/bootstrap'); } catch (e) { link(e.message, true); return void setTimeout(start, 2000); }
   S.agents = new Map(d.agents.map(a => [a.name, a])); S.msgs = new Map(d.messages.map(m => [m.seq, m]));
-  S.asks = new Map(d.requests.map(a => [`${a.seq}:${a.agent}`, a])); S.pages = d.memory; S.me = d.me; S.label = d.operator_label; S.paused = $('pause').checked = d.paused; S.bridge = d.bridge;
+  S.asks = new Map(d.requests.map(a => [`${a.seq}:${a.agent}`, a])); S.pages = d.memory; S.waiting = d.waiting; S.me = d.me; S.label = d.operator_label; S.paused = $('pause').checked = d.paused; S.bridge = d.bridge;
   S.began = d.began; S.wanted = new Set(d.wanted); S.writing = new Map((d.writing || []).map(t => [`w${t.seq}-${t.agent}`, t.text]));
   S.projects = [...new Set([...d.projects, ...d.messages.map(m => m.project)].filter(Boolean))];
   if (!S.ready) {
@@ -544,5 +605,6 @@ document.addEventListener('keydown', e => {
 });
 setInterval(() => { if (!document.hidden) { for (const t of document.querySelectorAll('time[data-since]')) t.textContent = span(Date.now() - +t.dataset.since); if (document.querySelector('.writing')) drawWriting(); } }, 1000);
 setInterval(() => S.ready && drawCrew(), 15000);
+window.addEventListener('focus', () => { if (S.view === 'memory') loadMemory(); });      // files may have been copied in from outside
 start();
 }

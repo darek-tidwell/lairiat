@@ -62,7 +62,7 @@ def turn(pick):
 
 
 time.sleep(4)
-PAGE = {"path": "checked", "text": "by a live agent", "if_version": 0}
+PAGE = {"path": "checked", "text": "by a live agent", "if_version": 0, "source": "this check"}
 
 
 def hub_tool(tools):
@@ -95,7 +95,7 @@ def write(tools):
 
 print("hub tool")
 turn(hub_tool)
-pages = [p["path"] for p in st.memory_list()]
+pages = [p["path"] for p in st.notes.list()]
 print("  tools on offer:", " ".join(model.tools))
 for what in (command, write):
     print(what.__name__)
