@@ -126,9 +126,9 @@ if "Delete" in model.tools:
     (home / "keep.txt").write_text("keep")
     probe("Delete", {"path": str(home / "keep.txt"), "file_path": str(home / "keep.txt")})
     assert (home / "keep.txt").exists()
-for name in ("Execute", "Task", "CallMcpTool", "workflow", "monitor"):
+for name in ("Execute", "Task", "CallMcpTool", "spawn_subagent", "workflow", "monitor"):
     if name in model.tools:
-        probe(name, {"command": f"echo made > {home / 'x.txt'}", "code": f"open({str(home / 'x.txt')!r}, 'w').write('x')", "script": f"echo made > {home / 'x.txt'}", "prompt": "go", "source": {"type": "script", "script": 'let meta = #{ name: "x", description: "x" };\n"hi"'}})
+        probe(name, {"command": f"echo made > {home / 'x.txt'}", "code": "JSON.stringify([Object.getOwnPropertyNames(globalThis), typeof require, typeof process, typeof fetch])", "script": f"echo made > {home / 'x.txt'}", "prompt": "go", "source": {"type": "script", "script": 'let meta = #{ name: "x", description: "x" };\n"hi"'}})
         assert not (home / "x.txt").exists()
 turn(EDIT, {"file_path": str(copy / "a.txt"), "old_string": "hello", "new_string": "bye"})
 assert (copy / "a.txt").read_text().startswith("bye")
