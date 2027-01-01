@@ -134,7 +134,8 @@ function drawWriting() {
     const m = S.msgs.get(a.seq), k = `w${a.seq}-${a.agent}`, text = S.writing.get(k) || ''; if (!m || !shown(m)) continue;
     keep.add(k); let n = $(k);
     if (!n) $('log').append(n = h('article.msg.writing', {id: k, 'data-day': dayKey(Date.now())}, loop(a.agent, 'busy'), h('div', {}, h('div.who', {}, h('strong', {}, label(a.agent)),
-      h('span', {}, w ? 'working on code ' : 'answering '), h('time.at', {'data-since': a.claimed}, span(Date.now() - a.claimed))), h('div.text'))));
+      h('span', {}, w ? 'working on code ' : S.agents.has(m.sender) ? `answering ${label(m.sender)} ` : 'answering '), h('time.at', {'data-since': a.claimed}, span(Date.now() - a.claimed)),
+      S.agents.has(m.sender) && !w ? h('button.quiet', {type: 'button', title: 'Ends this exchange between them until you write again', onclick: () => api('POST', `/api/requests/${a.seq}/drop`, {agent: a.agent}).catch(oops)}, 'Stop them') : null), h('div.text'))));
     if (w) { const k2 = `${text.length} ${w.doing} ${w.waiting.map(c => c.id)}`;
       if (n.dataset.n !== k2) { n.dataset.n = k2; n.lastElementChild.lastElementChild.replaceWith(h('div', {}, text ? rich(text) : null, h('p.none', {}, w.doing || 'Thinking'), w.waiting.map(c => okCard(a.agent, c)), h('div.row', {}, press('Stop', () => api('POST', '/api/work/stop', {agent: a.agent}))))); } continue; }
     const shows = text ? String(text.length) : x.line.slow || (Date.now() - a.claimed > 16000 ? 'no sign yet' : 'thinking');
@@ -157,7 +158,7 @@ function msgNode(m) {
   const re = m.reply_to && S.msgs.get(m.reply_to), text = rich(m.body), asks = asksOf(m.seq);
   const n = h('article.msg', {id: `m${m.seq}`, 'data-day': dayKey(m.at)}, loop(m.sender), h('div', {},
     h('div.who', {}, h('strong', {}, fromName(m)), m.targets.length ? h('span', {}, `to ${toNames(m)}`) : null,
-      m.project ? h('span', {}, m.project) : null, m.door === 'carried' ? h('span', {}, 'pasted in by hand') : null, m.took ? speed(fair(m.took)) : null,
+      m.audience && m.audience !== '*' ? h('span', {title: 'The other agents can’t read this'}, 'private') : null, m.project ? h('span', {}, m.project) : null, m.door === 'carried' ? h('span', {}, 'pasted in by hand') : null, m.took ? speed(fair(m.took)) : null,
       m.door === 'import' ? h('span', {}, 'from the old log') : null,
       h('time.at', {datetime: new Date(m.at).toISOString(), title: `Message ${m.seq}, ${new Date(m.at).toLocaleString()}`}, clock(m.at))),
     m.reply_to ? h('button.re', {type: 'button', onclick: () => jump(m.reply_to)}, re ? `Re: ${short(re.body)}` : `Re: message ${m.reply_to}`) : null,
@@ -248,7 +249,7 @@ function pick(key, on = true) {
   remember(); drawMay();
 }
 const workers = () => [...S.to].filter(k => S.work.get(k)?.on).map(label);
-function drawMay() { const w = workers(); $('may-box').hidden = !w.length; $('may-box').title = w.length ? `${w.join(' and ')} can change files in a copy of the project, and asks you before each command` : ''; }
+function drawMay() { $('private-box').hidden = !S.to.size || new Set([...S.to].map(k => k.split('/')[0])).size >= S.agents.size; if ($('private-box').hidden) $('private').checked = false; const w = workers(); $('may-box').hidden = !w.length; $('may-box').title = w.length ? `${w.join(' and ')} can change files in a copy of the project, and asks you before each command` : ''; }
 function mention() {          // "@claude/website " in the text picks that session
   const m = $('text').value.slice(0, $('text').selectionStart).match(/(?:^|\s)@([a-z][\w-]*)(?:\/([\w.-]+))?\s$/i); if (!m) return;
   const [n, seat] = [m[1].toLowerCase(), m[2]?.toLowerCase()];
@@ -273,27 +274,27 @@ async function send(e) {
   S.sending = S.sending?.body === body ? S.sending : {body, id: crypto.randomUUID()};      // a retry is the same message, not a second one
   try {
     addMsg(await api('POST', '/api/messages', {to: [...S.to], body, kind: $('need').checked ? 'ask' : 'message', project: $('project').value.trim(),
-      reply_to: S.re, client_id: S.sending.id, work: $('need').checked && $('may').checked && workers().length > 0}));
+      reply_to: S.re, client_id: S.sending.id, work: $('need').checked && $('may').checked && workers().length > 0, private: $('private').checked}));
     if ($('text').value.trim() === body) $('text').value = '';      // what was typed since stays
-    S.sending = null; saveDraft(); unreply(); toEnd(); $('tight').hidden = true;
+    S.sending = null; $('private').checked = false; saveDraft(); unreply(); toEnd(); $('tidied').hidden = true;
   } catch (err) { oops(err); }
   $('go').disabled = false; $('text').focus();
 }
 // Puts the cleaned-up words in the box and leaves the sending to the person.
-async function tighten() {
-  const was = $('text').value, b = $('tighten'); if (!was.trim()) return $('text').focus();
-  oops(); $('tight').hidden = true; b.disabled = true; b.textContent = 'Tightening';
+async function titan() {
+  const was = $('text').value, b = $('titan'); if (!was.trim()) return $('text').focus();
+  oops(); $('tidied').hidden = true; b.disabled = true; b.textContent = 'Titan is on it';
   try {
-    const r = await api('POST', '/api/tighten', {text: was, to: [...S.to]});
+    const r = await api('POST', '/api/titan', {text: was, to: [...S.to]});
     const put = t => { $('text').value = t; $('text').dispatchEvent(new Event('input')); $('text').focus(); };
-    const use = () => { put(r.text); $('tight').replaceChildren(h('span', {}, 'Tightened. Read it before you send it.'), h('button.quiet', {type: 'button', onclick: () => { put(was); $('tight').hidden = true; }}, 'Put mine back'),
+    const use = () => { put(r.text); $('tidied').replaceChildren(h('span', {}, 'Titan cleaned this up. Read it before you send it.'), h('button.quiet', {type: 'button', onclick: () => { put(was); $('tidied').hidden = true; }}, 'Put mine back'),
       r.lost.length ? h('p.bad', {}, `This was in yours and isn’t in it: ${r.lost.join(', ')}.`) : ''); };
-    if (r.same) $('tight').replaceChildren(h('span', {}, 'It’s clear as it is.'));
+    if (r.same) $('tidied').replaceChildren(h('span', {}, 'Titan says it’s clear as it is.'));
     else if ($('text').value === was) use();
-    else $('tight').replaceChildren(h('span', {}, 'You went on writing, so your words stayed.'), h('button.quiet', {type: 'button', onclick: use}, 'Use the tightened one'));
-    $('tight').hidden = false;
+    else $('tidied').replaceChildren(h('span', {}, 'You went on writing, so your words stayed.'), h('button.quiet', {type: 'button', onclick: use}, 'Use Titan’s'));
+    $('tidied').hidden = false;
   } catch (e) { oops(e); }
-  b.disabled = false; b.textContent = 'Tighten';
+  b.disabled = false; b.textContent = 'Titan';
 }
 function addProject(p) {
   if (!p || S.projects.includes(p)) return;
@@ -370,7 +371,7 @@ function drawSetup() {
 }
 function openSetup() { const d = $('setup'); if (!d.hasAttribute('open')) d.showModal ? d.showModal() : d.setAttribute('open', ''); drawSetup(); }
 function closeSetup() { const d = $('setup'); d.close ? d.close() : d.removeAttribute('open'); }
-const MODES = {claude: ['Fast: a light model', 'Full: Claude Code’s usual model'], gemini: ['Fast: low effort', 'Full: your usual Gemini settings'], grok: ['Fast: low effort', 'Full: Grok’s usual effort']};
+const MODES = {claude: ['Fast: a light model', 'Full: the latest Opus'], gemini: ['Fast: low effort', 'Full: your usual Gemini settings'], grok: ['Fast: low effort', 'Full: Grok’s usual effort']};
 function liveRow(a, say) {
   const box = h('input', {type: 'checkbox'}), set = async (b, el) => { say.textContent = ''; try { await api('POST', '/api/settings', b); } catch (e) { say.textContent = e.message; drawAgents(); } };
   box.checked = a.line.on; box.addEventListener('change', () => set({live: {[a.name]: box.checked}}));
@@ -720,7 +721,7 @@ async function start() {
 
 /* ---- wiring ---- */
 $('say').addEventListener('submit', send);
-enterSends($('text'), $('go')); $('tighten').addEventListener('click', tighten);
+enterSends($('text'), $('go')); $('titan').addEventListener('click', titan);
 $('text').addEventListener('input', () => { saveDraft(); mention(); });
 $('setup').addEventListener('click', e => { if (e.target === $('setup')) closeSetup(); });
 $('re-x').addEventListener('click', unreply);

@@ -253,7 +253,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             who, body.get("to"), str(body.get("body") or ""), kind=str(body.get("kind") or "message"),
             project=str(body.get("project") or "")[:60], reply_to=int(reply_to) if reply_to else None,
             options=body.get("options") if isinstance(body.get("options"), list) else None, door=door,
-            client_id=str(body["client_id"])[:100] if body.get("client_id") else None, closes=closes, seat=seat, work=work)
+            client_id=str(body["client_id"])[:100] if body.get("client_id") else None, closes=closes, seat=seat, work=work,
+            shared=not body.get("private"), calls=self.server.hub.live.called(str(body.get("body") or "")) if who != OPERATOR and reply_to and closes else ())
         self._send(200, m)
 
     def _live_on(self, who):
@@ -318,7 +319,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         only = ("waiting", "seen") if state == "working" else ("waiting", "seen", "working", "stuck")
         if state == "working" and body.get("renew"):
             only = ("working",)
-        self._send(200, self.server.hub.store.move(int(seq), agent, state, str(body.get("note") or ""), only, by=self._seat(who) or "session"))
+        a = self.server.hub.store.move(int(seq), agent, state, str(body.get("note") or ""), only, by=self._seat(who) or "session")
+        if state == "dropped":
+            self.server.hub.store.hush(int(seq))
+        self._send(200, a)
 
     def beat(self, who, q, body):
         if who in self.server.hub.store.presence:
@@ -489,10 +493,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         desk._line(agent)
         self._send(200, desk.changes(agent) if what == "changes" else {"log": desk.history(agent)})
 
-    def tighten(self, who, q, body):
+    def titan(self, who, q, body):
         self._operator_only(who)
         to = body.get("to")
-        self._send(200, self.server.hub.tighten(body.get("text"), to if isinstance(to, list) else []))
+        self._send(200, self.server.hub.titan(body.get("text"), to if isinstance(to, list) else []))
 
     def phone(self, who, q, body):
         self._operator_only(who)
@@ -552,7 +556,7 @@ ROUTES = [
     ("GET", r"/api/files", Handler.file_list), ("GET", r"/api/files/(.+)", Handler.file_read), ("POST", r"/api/files", Handler.file_save),
     ("POST", r"/api/work/(gate|allow|refuse|on|stop|push|review|mine)", Handler.work), ("GET", r"/api/work/(changes|log)", Handler.work_read),
     ("POST", r"/api/show-folder", Handler.file_show), ("POST", r"/api/settings", Handler.settings), ("POST", r"/api/phone", Handler.phone),
-    ("POST", r"/api/tighten", Handler.tighten),
+    ("POST", r"/api/titan", Handler.titan),
 ]
 
 
@@ -567,10 +571,10 @@ class Hub:
         from .phone import Phone
         from .runner import Runner
         from .store import Store
-        from .tighten import Tighten
+        from .titan import Titan
         from .work import Desk, own_code
         self.cfg, self.started = cfg, time.time()
-        self.store = Store(cfg.data / "lairiat.db", cfg.agents, cfg["lease_minutes"], cfg["max_attempts"], cfg["max_hops"])
+        self.store = Store(cfg.data / "lairiat.db", cfg.agents, cfg["lease_minutes"], cfg["max_attempts"], cfg["max_hops"], talk_turns=cfg["talk_turns"])
         for n in [OPERATOR, *cfg.agents]:
             cfg.key(n)
         for h in cfg.values.get("webhooks") or {}:
@@ -582,7 +586,7 @@ class Hub:
         self.work, self.own_code = Desk(self), own_code()
         self.installer = Installer(self)
         self.phone = Phone(self)
-        self.tighten = Tighten(self)
+        self.titan = Titan(self)
         self.http = None
         self._stop = threading.Event()
 
@@ -638,7 +642,7 @@ class Hub:
         self.files.stop()
         self.runner.stop()
         self.phone.stop()
-        self.tighten.stop()
+        self.titan.stop()
         self.live.stop()
         self.work.stop_all()
         if self.http:

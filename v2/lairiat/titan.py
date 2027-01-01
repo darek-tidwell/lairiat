@@ -1,4 +1,4 @@
-"""Tighten: the person's own message, cleaned up before it goes out. It comes back into the box for them to read, change or undo.
+"""Titan cleans up the person's own message before it goes out. It comes back into the box for them to read, change or undo.
 
 Nothing is sent by this, and no agent sees the draft as a request: one program is opened for it alone, without Lairiat's tools or the
 chat. What a program must not drop (numbers, paths, links, code, names, a "don't") is compared here, not left to its word.
@@ -43,7 +43,7 @@ def lost(before, after):
     return list(dict.fromkeys(out))[:8]
 
 
-class Tighten:
+class Titan:
     def __init__(self, hub):
         self.hub, self.busy = hub, threading.Lock()
         self.warm, self.until, self.closed = None, 0.0, False
@@ -51,15 +51,15 @@ class Tighten:
     def _who(self):
         """The first of the agents that answers live, quickest to open first."""
         agents = self.hub.cfg.agents
-        first = str(self.hub.cfg.values.get("tighten") or "claude")
+        first = str(self.hub.cfg.values.get("titan") or "claude")
         for n in sorted(agents, key=lambda n: n != first):
             c = agents[n].get("live") or {}
             if c.get("enabled") and c.get("kind") in KINDS:
-                p = (Alone if c["kind"] == "claude" else KINDS[c["kind"]])(self.hub, n, {**c, "cwd": str(self.hub.cfg.data / "work" / "tighten")})
+                p = (Alone if c["kind"] == "claude" else KINDS[c["kind"]])(self.hub, n, {**c, "cwd": str(self.hub.cfg.data / "work" / "titan")})
                 if which(p.command()[0]):
                     p.less = ("Lairiat's own tools",)
                     return p
-        raise Refused("Tighten needs one agent with live replies on.", 409)
+        raise Refused("Titan needs one agent with live replies on.", 409)
 
     def _open(self):
         p = self._who()
@@ -70,17 +70,17 @@ class Tighten:
             raise Refused(f"{self.hub.cfg.agents[p.agent].get('label') or p.agent} needs you to sign in first.", 409)
         except Exception as e:
             p.close()
-            raise Refused(f"Tighten couldn't start: {str(e)[:200]}", 502)
+            raise Refused(f"Titan couldn't start: {str(e)[:200]}", 502)
         return p
 
     def __call__(self, text, to=()):
         text = str(text or "").strip()
         if not text:
-            raise Refused("There's nothing to tighten yet.")
+            raise Refused("There's nothing for Titan to clean up yet.")
         if len(text) > LONGEST:
-            raise Refused("That's too long to tighten in one go.")
+            raise Refused("That's too long for Titan in one go.")
         if not self.busy.acquire(timeout=20):           # the next program may just be opening
-            raise Refused("It's still on the last one.", 409)
+            raise Refused("Titan is still on the last one.", 409)
         try:
             who = self._who()
             p, self.warm = self.warm, None
@@ -92,12 +92,12 @@ class Tighten:
             try:
                 new = p.hand(ASK.format(who=" and ".join(names) or "the reader", text=text), lambda t: None, lambda: not self.closed, end)
             except Exception as e:
-                raise Refused(f"It couldn't be tightened: {str(e)[:200] or 'no answer'} Your message is as it was.", 502)
+                raise Refused(f"Titan couldn't clean it up: {str(e)[:200] or 'no answer'} Your message is as it was.", 502)
             finally:
                 p.close(True)                       # every message gets a program that hasn't seen another
             new = re.sub(r"^<<<MESSAGE\s*\n?|\n?\s*MESSAGE>>>$", "", new.strip()).strip()
             if not new or len(new) > 2 * len(text) + 400:
-                raise Refused("It answered your message in place of tightening it, so your words are as they were.", 502)
+                raise Refused("Titan answered your message in place of cleaning it up, so your words are as they were.", 502)
             return {"text": new, "lost": lost(text, new), "same": new == text}
         finally:
             self.busy.release()
@@ -126,6 +126,9 @@ class Tighten:
 
     def stop(self):
         self.closed = True
+        free = self.busy.acquire(timeout=10)            # one that is just opening has to be there before it can be closed
         p, self.warm = self.warm, None
+        if free:
+            self.busy.release()
         if p:
             p.close(True)

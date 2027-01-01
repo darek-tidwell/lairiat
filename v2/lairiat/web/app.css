@@ -90,7 +90,7 @@ main>section{flex:1;min-height:0;display:flex;flex-direction:column}
 #to button{border:1px solid var(--line);border-radius:18px;padding:4px 14px;min-height:34px}
 #to button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--bg);font-weight:600}
 #text{width:100%;resize:none;max-height:38vh;padding:10px 12px;font-size:16px;border-radius:10px;field-sizing:content;min-height:64px}
-#send{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px}#tighten{margin-inline-start:auto}#project{width:150px}
+#send{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px}#titan{margin-inline-start:auto}#project{width:150px}
 #oops{color:var(--red);font-size:14px}#oops:empty{display:none}
 
 /* for you */
@@ -156,4 +156,4 @@ dialog section{display:grid;grid-template-columns:30px minmax(0,1fr);gap:12px;bo
 @media(prefers-reduced-motion:reduce){*{animation:none!important}.loop.busy circle{stroke-dasharray:8 6}}
 
 #phone{max-width:760px;margin-top:28px}#phone ol{padding-left:20px;margin:10px 0}#phone li{margin:6px 0}code.code{font-size:1.15em;user-select:all;white-space:nowrap}
-#tight{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;color:var(--dim);margin-top:6px}#tight[hidden]{display:none}#tight p{flex-basis:100%;margin:0}
+#tidied{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;color:var(--dim);margin-top:6px}#tidied[hidden]{display:none}#tidied p{flex-basis:100%;margin:0}

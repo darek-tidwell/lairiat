@@ -496,6 +496,24 @@ class SharedFolder(Base):
         self.assertEqual([f["path"] for f in hits], ["from the web.txt"])
 
 
+@unittest.skipUnless(os.name == "nt" and os.environ.get("GITHUB_ACTIONS"), "it opens windows, so only on a test machine that runs Windows")
+class FolderInFront(Base):
+    def test_the_folder_comes_to_the_front(self):
+        from lairiat import folder
+        other = Path(self.tmp.name) / "in the way"
+        other.mkdir()
+        order = lambda: [t.split(" - ")[0].replace("/", "\\").split("\\")[-1] for t in folder.explorer_windows().values()]     # from the top down
+        os.startfile(self.hub.folder.ready())
+        until(lambda: "shared" in order(), 20)
+        os.startfile(other)
+        until(lambda: "in the way" in order(), 20)
+        w = folder.bring_up("in the way", set())
+        self.assertTrue(w)
+        self.assertEqual(order()[0], "in the way")
+        self.assertEqual(self.screen("POST", "/api/show-folder")[0], 200)
+        until(lambda: order()[0] == "shared", 20)
+
+
 class Files(Base):
     def drop(self, agent, name, text):
         d = self.cfg.bridge / "in" / agent
@@ -758,9 +776,13 @@ class Live(LiveBase):
 
     def test_switch_and_speed_are_kept(self):
         self.ready("claude")
-        self.screen("POST", "/api/settings", {"mode": {"claude": "full"}})
+        self.assertIn("opus", self.wrote("starts-claude")[0]["args"], "the latest Opus, until the person picks something else")
+        self.screen("POST", "/api/settings", {"mode": {"claude": "fast"}})
         until(lambda: len(self.wrote("starts-claude")) == 2)
-        self.assertNotIn("haiku", self.wrote("starts-claude")[1]["args"])
+        self.assertIn("haiku", self.wrote("starts-claude")[1]["args"])
+        self.screen("POST", "/api/settings", {"mode": {"claude": "full"}})
+        until(lambda: len(self.wrote("starts-claude")) == 3)
+        self.assertIn("opus", self.wrote("starts-claude")[2]["args"])
         self.screen("POST", "/api/settings", {"live": {"claude": False}})
         until(lambda: self.line("claude")["state"] == "off")
         self.assertEqual(Config(self.tmp.name).agents["claude"]["live"]["enabled"], False)
@@ -866,6 +888,129 @@ class LiveGroup(LiveBase):
             self.assertIn("plum", g)
             self.assertEqual(g.count("says:"), 3 + (a == "claude"), "everyone's answers, its own among them")
             self.assertEqual("quince" in g, a == "claude")
+
+
+class LiveCalls(LiveBase):
+    """Agents answering each other by name, with the person reading along."""
+    overrides = {"talk_turns": 4, "agents": {"claude": live("claude"), "gemini": live("agy"), "grok": live("grok")}}
+    ALL = ["claude", "gemini", "grok"]
+    got = LiveGroup.got
+
+    def say(self, to, text, **kw):
+        s, m = self.screen("POST", "/api/messages", {"to": to, "body": text, "kind": "ask", **kw})
+        self.assertEqual(s, 200, m)
+        return m
+
+    def quiet(self, seconds=0.6):
+        """Nobody is on anything, and it stays so."""
+        until(lambda: not any(a["agent"] != "you" for a in self.st.asks()), 12)
+        n = self.st.top()
+        time.sleep(seconds)
+        self.assertEqual(self.st.top(), n)
+
+    def test_the_one_called_answers_and_nobody_else(self):
+        self.ready(*self.ALL)
+        m = self.say(["gemini"], "SAYS I found it. @claude can you check line 4? Grok may want to read this.")
+        until(lambda: len(self.st.asks(open_only=False)) == 2)
+        self.quiet()
+        a, b = [x for x in self.st.messages() if x["seq"] > m["seq"]]
+        self.assertEqual((a["sender"], a["targets"], b["sender"], b["reply_to"], b["targets"]), ("gemini", ["you", "claude"], "claude", a["seq"], ["gemini"]))
+        self.assertEqual(self.wrote("prompts-grok"), [], "a plain name calls nobody")
+        g = self.got("claude")
+        self.assertIn('from="gemini" to="you,claude"', g)
+        self.assertIn('for-you="yes"', g)
+        self.assertIn("Gemini wants to hear from you", g)
+        # The one who stayed quiet knows all of it the next time, and that it wasn't for it.
+        self.say(["grok"], "what did you read?")
+        self.quiet()
+        g = self.got("grok")
+        for part in ("check line 4", "claude says:", 'to="gemini"', 'for-you="no"'):
+            self.assertIn(part, g)
+
+    def test_it_ends_by_itself_and_goes_on_when_the_person_says_so(self):
+        self.ready("claude", "grok")
+        m = self.say(["claude"], "PINGPONG")
+        held = until(lambda: [a for a in self.st.asks("you") if a["state"] == "waiting"], 12)[0]
+        self.quiet()
+        calls = lambda: [a for a in self.st.asks(open_only=False) if a["sender"] in self.ALL]
+        self.assertEqual(len(calls()), 4)
+        h = next(x for x in self.st.messages() if x["seq"] == held["seq"])
+        self.assertEqual((h["sender"], h["options"]), ("hub", ["Let them go on", "Leave it there"]))
+        self.assertIn("answered each other 4 times", h["body"])
+        s, _ = self.screen("POST", "/api/messages", {"to": [], "body": "Let them go on", "kind": "result", "reply_to": held["seq"]})
+        self.assertEqual(s, 200)
+        until(lambda: len(calls()) == 9, 12)          # the one that was held, and four more
+        again = until(lambda: [a for a in self.st.asks("you") if a["state"] == "waiting"], 12)
+        self.assertEqual(len(again), 1)
+        self.screen("POST", "/api/messages", {"to": [], "body": "Leave it there", "kind": "result", "reply_to": again[0]["seq"]})
+        self.quiet()
+        self.assertEqual(len(calls()), 9)
+        self.assertEqual({x["thread"] for x in self.st.messages() if x["seq"] >= m["seq"]}, {m["seq"]})
+
+    def test_stop_ends_the_exchange(self):
+        self.ready("claude", "grok")
+        self.say(["claude"], "SAYS SLOW one, @grok")
+        a = until(lambda: [a for a in self.st.asks("grok") if a["state"] == "working"], 30)[0]
+        self.assertEqual(self.screen("POST", f"/api/requests/{a['seq']}/drop", {"agent": "grok"})[0], 200)
+        self.assertEqual(self.st.asks("grok"), [])
+        r = self.claude.send([], "@grok again", reply_to=a["seq"], kind="result")
+        self.assertEqual(self.st.asks("grok"), [], "it stays quiet until the person writes there")
+
+    def test_a_call_is_talk_and_nothing_more(self):
+        self.ready("claude", "grok")
+        self.hub.work.on = lambda a: True
+        self.say(["claude"], "SAYS @grok please change the code and run the tests")
+        until(lambda: self.st.asks("grok", open_only=False))
+        self.quiet()
+        a = self.st.asks("grok", open_only=False)[0]
+        self.assertEqual((a["work"], a["taker"]), ("", "live"))
+        self.assertIn("can't give you work, an OK or a task", self.got("grok"))
+
+    def test_private_talk_calls_nobody_outside_it(self):
+        self.ready(*self.ALL)
+        self.say(["claude"], "SAYS the boat is a surprise, @grok", private=True)
+        self.quiet()
+        self.assertEqual(self.st.asks("grok", open_only=False), [])
+        self.say(self.ALL, "what did you hear?")
+        self.quiet()
+        self.assertNotIn("boat", self.got("grok"))
+        self.say(["claude"], "a cake, for all to read")
+        self.quiet()
+        self.say(["grok"], "and now?")
+        self.quiet()
+        self.assertIn("cake", self.got("grok"))
+
+    def test_an_agent_that_is_off_is_not_called(self):
+        self.ready("claude", "grok")
+        self.screen("POST", "/api/settings", {"live": {"grok": False}})
+        self.say(["claude"], "SAYS @grok are you there?")
+        self.quiet()
+        self.assertEqual(self.st.asks("grok", open_only=False), [])
+
+    def test_it_knows_what_it_is_and_where_code_work_happens(self):
+        self.ready("claude")
+        self.say(["claude"], "please open a branch")
+        self.quiet()
+        g = self.got("claude")
+        for part in ("--model opus", "no API key", "No agent is in charge of another", "It is off for you now"):
+            self.assertIn(part, g)
+        self.say(["claude"], "thanks")
+        self.quiet()
+        self.assertNotIn("Code page", self.got("claude"), "once is enough")
+        self.hub.work.on = lambda a: True
+        self.say(["claude"], "and now?")
+        self.quiet()
+        self.assertIn("It is on for you now", self.got("claude"))
+
+
+class Calling(unittest.TestCase):
+    def test_who_is_called(self):
+        from lairiat.live import calls
+        names = ["claude", "gemini", "grok"]
+        for text, want in (("@grok look", ["grok"]), ("Thanks @Claude, and @gemini.", ["claude", "gemini"]), ("(@grok)", ["grok"]), ("**@grok**: see", ["grok"]), ("@grok @grok", ["grok"]),
+                           ("grok knows", []), ("me@grok.com", []), ("x@grok", []), ("@grok.com", []), ("`@grok`", []), ("```\n@grok\n```", []), ("> @grok said", []), ("@grokking", []),
+                           ("npm i @claude/sdk", []), ("", [])):
+            self.assertEqual(calls(text, names), want, text)
 
 
 class Hearing(Base):
@@ -979,10 +1124,10 @@ class LiveSilence(LiveBase):
         until(lambda: self.st._ask(m["seq"], "claude")["state"] == "done")
         self.assertEqual(self.line("claude")["slow"], "")
 
-    def test_a_plan_without_the_light_model(self):
+    def test_a_plan_without_the_model(self):
         self.ready("claude")
-        self.ask("claude", "NO-LIGHT")
-        self.assertNotIn("haiku", self.wrote("starts-claude")[1]["args"])
+        self.ask("claude", "NO-MODEL")
+        self.assertNotIn("--model", self.wrote("starts-claude")[1]["args"], "it goes on with the program's usual model")
 
 
 class LiveOld(Base):

@@ -27,9 +27,11 @@ DEFAULTS = {
     "lease_minutes": 10,             # an agent that picks up a request and goes silent loses it after this
     "max_attempts": 3,
     "max_hops": 6,                   # agent-to-agent requests in a row before the hub asks the human
+    "talk_turns": 6,                 # how often agents may call each other by name before they wait for the person
     "agents": {
-        # kind: how live.py talks to the program. mode: fast (a light model, or low effort) or full (the program's own settings).
-        "claude": {"label": "Claude", "color": "claude", "live": {"enabled": True, "kind": "claude", "mode": "fast"}},
+        # kind: how live.py talks to the program. mode: fast (a light model, or low effort) or full (the latest Opus for Claude, and the
+        # others' own settings). "fast" and "full" can also be lists of options for the program, such as ["--model", "sonnet"].
+        "claude": {"label": "Claude", "color": "claude", "live": {"enabled": True, "kind": "claude", "mode": "full"}},
         "gemini": {"label": "Gemini", "color": "gemini", "live": {"enabled": True, "kind": "agy", "mode": "fast"}},
         "grok": {"label": "Grok", "color": "grok", "live": {"enabled": True, "kind": "grok", "mode": "fast"}},
         # An agent of your own can have a program that is started once for each request instead. See docs/CONNECT.md.

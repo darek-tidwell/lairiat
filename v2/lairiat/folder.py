@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -28,6 +29,43 @@ def parts_of(name):
             or p.split(".")[0].strip().lower() in DEVICES or guard.hidden(p) for p in parts):
         raise Refused("That isn't a name a shared file can have.")
     return parts
+
+
+def explorer_windows():
+    """{window: its title} of the folders open on a Windows screen."""
+    import ctypes
+    from ctypes import wintypes
+    u, out = ctypes.WinDLL("user32"), {}
+    each = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def one(w, _):
+        kind, title = ctypes.create_unicode_buffer(64), ctypes.create_unicode_buffer(300)
+        u.GetClassNameW(wintypes.HWND(w), kind, 64)
+        if kind.value == "CabinetWClass" and u.IsWindowVisible(wintypes.HWND(w)):
+            u.GetWindowTextW(wintypes.HWND(w), title, 300)
+            out[w] = title.value
+        return True
+    u.EnumWindows(each(one), 0)
+    return out
+
+
+def bring_up(name, before, seconds=5):
+    """Windows opens the folder behind the browser, because the hub isn't the program in front. Put its window on top, once."""
+    import ctypes
+    from ctypes import wintypes
+    u, began = ctypes.WinDLL("user32"), time.monotonic()
+    while time.monotonic() - began < seconds:
+        fits = [w for w, title in explorer_windows().items() if re.split(r"[\\/]", title.split(" - ")[0])[-1].lower() == name.lower()]
+        new = [w for w in fits if w not in before] or (fits if time.monotonic() - began > 1.5 else [])      # Windows may show the one already open
+        if new:
+            w = wintypes.HWND(new[0])
+            if u.IsIconic(w):
+                u.ShowWindow(w, 9)
+            for place in (-1, -2):                      # above everything, then an ordinary window again, still in front
+                u.SetWindowPos(w, wintypes.HWND(place), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)
+            u.SetForegroundWindow(w)
+            return new[0]
+        time.sleep(0.1)
 
 
 class Folder:
@@ -193,6 +231,8 @@ class Folder:
     def show_on_screen(self):
         root = str(self.ready())
         if os.name == "nt":
+            was = explorer_windows()
             os.startfile(root)
+            threading.Thread(target=bring_up, args=(Path(root).name, set(was)), daemon=True).start()
         else:
             subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", root], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 from . import conduct, guard
 from .conduct import SIGN_IN_FILE
 from .config import HUB, OPERATOR, atomic_write, which
-from .live import KINDS, V2, Antigravity, Claude, Grok, Line, Program, clean, kill
+from .live import KINDS, OPUS, V2, Antigravity, Claude, Grok, Line, Program, clean, kill
 from .store import Refused
 
 ANSWER_SECONDS = 55 * 60    # a command nobody has answered by then is refused
@@ -272,7 +272,7 @@ class WorkClaude(AtWork, Claude):
         return [("", ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "default",
                       "--permission-prompt-tool", "stdio", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence",
                       "--tools", "Read,Grep,Glob,Edit,Write,Bash,PowerShell", "--settings", json.dumps(rules), "--mcp-config", str(door), "--allowedTools", "mcp__lairiat"]),
-                ("the speed setting", self.cfg.get("full", []))]
+                ("the speed setting", self.cfg.get("full", OPUS))]
 
     def next(self, going, until):
         while True:

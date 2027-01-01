@@ -35,8 +35,19 @@ QUIET_SECONDS = 20          # a program that has shown no sign at all of a messa
 SLOW_SECONDS = 15           # no words by now: the screen says what the program last did
 SHOW_SECONDS = 0.06         # how often the screen gets the words written so far
 HOW = ("You are in a live chat, so answer at once. Keep it short unless the request needs more, and look things up only when you have to. "
-       "Write only the answer: it is posted exactly as you write it. You can read files here and use the hub's tools, such as hub_ask to ask another "
-       "agent. You can't run commands or change files here, so don't try: say what you would do.")
+       "Write only the answer: it is posted exactly as you write it. You can read files here and use the hub's tools. "
+       "You can't run commands or change files here, so don't try. No agent is in charge of another.\n"
+       "To have another agent answer next, write its name with an @ in your answer, such as @grok, and say what you want to know. It answers right away, where everyone "
+       "can read it, and the person doesn't have to step in. Do that only when its answer is needed, and then once: a plain name without the @ calls nobody. "
+       "When somebody has called you, answer them, and call no one back unless something is still open. hub_ask is for an answer you need before you can finish your own.")
+PICKED = ("the speed setting",)
+OPUS = ["--model", "opus"]  # Claude Code's own word for the latest Opus
+
+
+def calls(text, agents):
+    """The agents that an answer calls with an @. Code, quotes and addresses don't count."""
+    text = re.sub(r"```.*?(```|\Z)|`[^`\n]*`|^\s*>.*$", " ", text or "", flags=re.S | re.M)
+    return list(dict.fromkeys(m.lower() for m in re.findall(r"(?<![\w@./-])@(" + "|".join(map(re.escape, agents)) + r")(?![\w-]|\.\w|/)", text, re.I))) if agents else []
 
 
 class NeedsSignIn(Exception):
@@ -265,7 +276,7 @@ class Claude(Program):
                 ("leaving out skills", ["--disable-slash-commands"]),
                 ("not keeping a transcript", ["--no-session-persistence"]),
                 ("the tool limit", ["--tools", "Read,Grep,Glob"]),
-                ("the speed setting", self.cfg.get("fast", ["--model", "haiku"]) if mode == "fast" else self.cfg.get("full", []))]
+                ("the speed setting", self.cfg.get("fast", ["--model", "haiku"]) if mode == "fast" else self.cfg.get("full", OPUS))]
 
     def hello(self):
         # It says nothing until the first message, so ask the same program whether it is signed in.
@@ -457,6 +468,7 @@ class Line:
         self.bare = False                                 # its last program never got past loading Lairiat's tools, so go without them
         self.version, self.test = "", None                # what --version said, and the last test: {running, lines}
         self.slow, self.tries, self.past = "", collections.Counter(), {"signs": [], "errors": []}
+        self.told = None                                  # whether the open program knows that work mode is on
         self.opened = None                                # seconds the last opening took
 
     @property
@@ -642,9 +654,9 @@ class Line:
             self.say("starting")
         mode = self.cfg.get("mode", "fast")
         prog = self._kind()
-        prog.less = ("Lairiat's own tools",) if self.bare else ()
+        prog.less = (("Lairiat's own tools",) if self.bare else ()) + (PICKED if self.plain else ())
         try:
-            prog.open("full" if self.plain else mode)
+            prog.open(mode)
         except Exception as e:
             self.past = {"signs": list(prog.signs), "errors": list(prog.errors)}
             prog.close()
@@ -653,7 +665,7 @@ class Line:
                 self.say("signin", str(e)[:300])
             elif isinstance(e, Silent) and not self.bare:
                 self.bare, self.again = True, 0
-            elif mode == "fast" and not self.plain and not isinstance(e, OSError):
+            elif not self.plain and not isinstance(e, OSError) and self.picks(prog, mode):
                 self.plain = True                         # perhaps this version or plan doesn't have the quick setting: go without it
                 self.again = 0
             else:
@@ -666,11 +678,34 @@ class Line:
             threading.Thread(target=lambda: (self.ask_version(self._kind()), self.tell()), daemon=True).start()
         return True
 
+    @staticmethod
+    def picks(prog, mode):
+        """Whether this opens the program with a model or an effort of Lairiat's choosing, which a plan or a version may not have."""
+        try:
+            return any(part for name, part in prog.groups(mode) if name in PICKED)
+        except Exception:
+            return False
+
+    def about_me(self, a, first):
+        """What the program can't know by itself: how it was started, and where its code work happens."""
+        out = []
+        if first:
+            how = " ".join(x for name, part in self.prog.groups(self.cfg.get("mode", "fast")) if name in PICKED and not self.plain for x in part)
+            out.append(f"(How you run: Lairiat started the maker's own program, {self.prog.command()[0]}, on the person's computer, with the person's own sign-in and plan. "
+                       f"It uses no API key, and it isn't the desktop app. {'It was started with ' + how + '.' if how else 'It uses its usual model.'})")
+        desk = self.hub.work
+        if a["sender"] == OPERATOR and self.agent in desk.lines and (first or self.told != desk.on(self.agent)):
+            self.told = desk.on(self.agent)
+            out.append("(Code work has a place of its own, and it isn't this chat. The person switches on work mode for you on the Code page and sends the job with “May change code” on. "
+                       f"Lairiat then makes your copy of the project and your branch, so nobody has to clone, and the other agents review it. It is {'on' if self.told else 'off'} for you now. "
+                       "When they ask for code work here, tell them that in one line.)")
+        return "\n".join(out) + "\n\n" if out else ""
+
     def prompt(self, a):
         """What was said before it the first time, then only what this program hasn't been given yet: the others' replies among it."""
         st, first = self.hub.store, not self.prog.turns
         text = st.brief(self.agent, [a], ears=self.ears, intro=first, pages=first)
-        return (HOW + "\n\n" if first else "") + text
+        return (HOW + "\n\n" if first else "") + self.about_me(a, first) + text
 
     def answer(self, a):
         st, seq, prog = self.hub.store, a["seq"], self.prog
@@ -714,7 +749,8 @@ class Line:
             prog.turns += 1
             took = {"wait": t["wait"], "first": t["first"] if t["first"] is not None else since(), "total": since()}
             if going():
-                self.ears.had.add(st.post(self.agent, [], reply, kind="result", reply_to=seq, door=self.by, took=took)["seq"])
+                self.ears.had.add(st.post(self.agent, [], reply, kind="result", reply_to=seq, door=self.by, took=took,
+                                          calls=() if self.by == "review" else self.hub.live.called(reply))["seq"])
             ok = True
         except Stopped:
             if not st.closed:
@@ -732,7 +768,7 @@ class Line:
                 self.bare = False                         # it was quiet without the tools as well, so they aren't the trouble
                 self._stuck(seq, str(e))
         except (RuntimeError, Refused) as e:
-            if re.search(r"\bmodel\b", str(e), re.I) and self.mode_open == "fast" and not self.plain:
+            if re.search(r"\bmodel\b", str(e), re.I) and not self.plain and self.picks(prog, self.mode_open):
                 self.plain = True                         # this plan doesn't have the light model: use the usual one
                 self._back(seq, "")
             else:
@@ -770,6 +806,11 @@ class Lines:
     def __init__(self, hub):
         self.hub, self._stop, self.began, self.wanted = hub, threading.Event(), int(time.time() * 1000), set()
         self.lines = {n: Line(hub, n) for n, a in hub.cfg.agents.items() if (a.get("live") or {}).get("kind") in KINDS}
+
+    def called(self, text):
+        """The agents this answer calls that can answer: live, or with a session open."""
+        st = self.hub.store
+        return [n for n in calls(text, st.agents) if (self.lines.get(n) and self.lines[n].cfg.get("enabled") and self.lines[n].state != "missing") or st.open_seats(n)]
 
     def start(self):
         self.threads = [threading.Thread(target=line.run, args=(self._stop,), daemon=True) for line in self.lines.values()]

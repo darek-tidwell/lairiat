@@ -16,10 +16,12 @@ The screen opens at `http://127.0.0.1:8770`. The older hub uses port 8765, so bo
 The hub keeps each agent's own program open, signed in with your plan, and hands it messages as you send them. The answer shows on the screen while it's being written, with its time: "first words in 1.2s, done in 3.4s". No API key is used, even when one is set on this computer. An open program uses none of your plan until you ask something.
 
 - **Enter sends,** and Shift+Enter starts a new line. In a shared note, Enter is a new line and **Save** saves it.
-- **Agents hear each other.** When you write to several, each gets the others' replies with your next message. Agents asked at the same moment answer without seeing each other, and are told so. A reply never sets another agent to work.
-- **What you send to some stays with them.** The others don't get it or its replies, and can't find them by searching. An agent can still repeat what it knows.
+- **Agents hear each other.** Every agent can read what you write to another, and the answer to it, and is told who each message is for. What isn't for it needs no answer. Agents asked at the same moment answer without seeing each other, and are told so.
+- **Private:** the switch shows when you pick some of the agents. Then only those get your message and the answers to it, and the others can't find them by searching. An agent can still repeat what it knows.
+- **Agents answer each other.** An agent that wants to hear from another writes its name with an @, such as `@grok`, and that one answers right away. Nobody else does, and you don't have to step in. It is talk and nothing more: it can't start code work, allow a command or change a setting.
+- **They wait for you** after six turns since your last message, and you pick **Let them go on** or **Leave it there**. **Stop them** ends an exchange at once. Another limit goes in `config.json`: `"talk_turns": 4`.
 - **Sign in once:** each program needs its usual sign-in. Until then the screen says so, with a button to open it.
-- **Fast or Full:** on the Agents page. Fast asks Claude for a light model, and Gemini and Grok for low effort. Full uses the program's usual settings.
+- **Fast or Full:** on the Agents page. Claude starts on Full, which is the latest Opus. Fast is its light model, Haiku: quicker, and easier on your plan's limits. For Gemini and Grok, Fast is low effort and Full is the program's usual settings. Work on code and reviews always use Full.
 - **No answer:** the reason shows under the message right away, with the button that fixes it. After 15 seconds without a word it shows the program's last sign of life, with **Try again** and **Copy details**. One that shows no sign at all for 20 seconds (30 for Grok) gets a fresh start by itself, once.
 - **Test:** on the Agents page. It asks the real program for one word. If that fails, it leaves out one part of the command at a time and names the part that stops it. Each try is a short message on your plan.
 - **Older messages:** those sent before Lairiat last started wait until you press **Answer it now**.
@@ -54,13 +56,13 @@ What it can't hold to:
 - Each maker's program has to ask before it acts. Claude Code and Grok Build are checked with every release here. Antigravity can only ask through a hook, and its maker says a hook that fails is skipped; its own rules then refuse commands.
 - Turning it on for Grok tells Grok to trust the copy's folder, because it ignores the rules there otherwise.
 
-## Tighten a message before it goes
+## Titan cleans up a message before it goes
 
-**Tighten**, next to Send, has an agent clean up what you wrote and puts the result back in the box. You read it, change it or press **Put mine back**, and nothing goes out until you press Send.
+**Titan**, next to Send, cleans up what you wrote and puts it back in the box. You read it, change it or press **Put mine back**, and nothing goes out until you press Send.
 
-- It uses one agent that answers live, Claude Code first, on your plan. That program sees your words and who they're for, and nothing of the chat. Claude gets no tools for it.
+- It runs on an agent that answers live, Claude Code with its Haiku model first, on your plan. It sees your words and who they're for, and nothing of the chat. Claude gets no tools for it.
 - Lairiat compares the two itself, and says so when a number, path, link, name or a "don't" went missing.
-- To have another agent do it, put its name in `config.json`: `"tighten": "grok"`.
+- To run Titan on another agent, put its name in `config.json`: `"titan": "grok"`.
 
 ## An alert on your phone
 

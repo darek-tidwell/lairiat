@@ -28,7 +28,7 @@ if os.path.exists(os.path.join(data, "no-door")) and "--mcp-config" in args:
     print("loading the door", file=sys.stderr, flush=True)
     time.sleep(20)
 note("starts-" + mode, json.dumps({"args": args, "keys": [k for k in os.environ if k.endswith("_API_KEY")]}))
-if os.path.exists(os.path.join(data, "no-fast")) and ("haiku" in args or "low" in args):
+if os.path.exists(os.path.join(data, "no-fast")) and ("--model" in args or "low" in args):
     sys.exit("error: unknown option")
 if os.path.exists(os.path.join(data, "broken")):
     sys.exit("the disk is full")
@@ -53,9 +53,13 @@ def words(prompt):
         time.sleep(20)
     if "SLOW" in last:
         time.sleep(20)
+    if "PINGPONG" in last:
+        return f"{mode} says: ", "PINGPONG @" + ("grok" if mode == "claude" else "claude")
+    if "SAYS " in last:
+        return f"{mode} says: ", last.split("SAYS ")[1].split("\n")[0]
     if prompt.startswith("Rewrite the message"):
         was = prompt.split("<<<MESSAGE\n")[1].split("\nMESSAGE>>>")[0]
-        note("tighten-" + mode, prompt)
+        note("titan-" + mode, prompt)
         time.sleep(0.6 if "TAKES-TIME" in was else 0)
         return "", "" if "EMPTY" in was else "x" * 2000 if "LONG" in was else was if "CLEAR" in was else "Look at the file first." if "DROP" in was else "Please " + was
     if "You are reviewing code" in prompt or "reviewing" in seen:
@@ -102,8 +106,8 @@ if mode == "claude":
         return r["request_id"] == "r1" and r["response"]["behavior"] == "allow" and r["response"]["updatedInput"] == given
 
     for line in sys.stdin:
-        if "NO-LIGHT" in line and "haiku" in args:
-            say({"type": "result", "subtype": "success", "is_error": True, "result": "There's an issue with the selected model (haiku)."})
+        if "NO-MODEL" in line and "--model" in args:
+            say({"type": "result", "subtype": "success", "is_error": True, "result": f"There's an issue with the selected model ({args[args.index('--model') + 1]})."})
             continue
         if "QUEUE" in line:
             say({"type": "system", "subtype": "api_retry", "error": "overloaded", "error_status": 529})
