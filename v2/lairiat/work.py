@@ -191,7 +191,9 @@ def inside(copy, path, write=False):
 READS = {"read", "glob", "grep", "ls", "readfile", "listdir", "read_file", "list_dir", "list_directory", "view_file", "grep_search", "find_by_name", "search_file_content"}
 WRITES = {"edit", "write", "multiedit", "notebookedit", "searchreplace", "search_replace", "strreplace", "write_file", "edit_file", "create_file", "delete", "delete_file"}
 RUNS = {"bash", "powershell", "run_command", "run_terminal_command", "shell"}
-PLAIN = {"todowrite", "todo_write", "taskcreate", "taskupdate", "tasklist", "taskget"}
+# Grok's installed version also has a script tool. It runs in a box without files, network or programs, and each thing a script asks of the
+# outside comes here as a step of its own. tests/real_work.py tries that.
+PLAIN = {"execute_cell", "todowrite", "todo_write", "taskcreate", "taskupdate", "tasklist", "taskget"}
 
 
 def judge(copy, tool, given, never=()):
@@ -315,12 +317,17 @@ class WorkGrok(AtWork, Grok):
         def listen(u):
             if u.get("sessionUpdate") in ("tool_call", "tool_call_update") and u.get("toolCallId") not in self.asked_about:
                 tool, given = self.step(u)
+                if not tool and given and set(given) <= {"code", "background"}:
+                    tool = "execute_cell"
                 was = self.steps.setdefault(u.get("toolCallId"), ["", {}])      # later updates of a step don't repeat what it is
                 was[:] = [tool or was[0] or str(u.get("title") or ""), given or was[1]]
                 # It should have asked first. A step that goes past the rules ends the program there and then. One that failed by itself did nothing.
                 if u.get("status") in ("completed", "in_progress") and judge(self.work, *was)[0] != "yes":
                     self.hub.work.passed_by(self.line, was[0] or "a step without a name")
                     raise RuntimeError("Grok's program took a step without asking Lairiat, so it was stopped. Work mode needs a Grok version that asks.")
+            if u.get("sessionUpdate") == "tool_call_update" and u.get("status") in ("completed", "failed"):
+                self.asked_about.discard(u.get("toolCallId"))          # an OK covers one step, also when a number comes round again
+                self.steps.pop(u.get("toolCallId"), None)
             if hear:
                 hear(u)
         return super().call(method, params, listen, going, until)
@@ -331,6 +338,8 @@ class WorkGrok(AtWork, Grok):
         name = str(given.get("variant") or ((t.get("_meta") or {}).get("x.ai/tool") or {}).get("name") or "")
         if given.get("tool_name"):
             name = "use_tool"
+        if not name and t.get("kind") == "delete":
+            name = "delete"
         return name, {k: v for k, v in given.items() if k != "variant"}
 
     def allow(self, d):

@@ -355,12 +355,15 @@ class Antigravity(Program):
 
 class Grok(Program):
     program = "grok"
-    # Tools that do more than answer. In the Windows version one of them runs scripts without asking, and one writes to the maker.
+    # Tools that do more than answer. The version that the maker's installer brings doesn't read this list: there, each step asks instead.
     NEVER = ("disallowedTools:\n" + "".join(f"  - {t}\n" for t in (
         "Execute", "Task", "SendFeedback", "CreateGoal", "UpdateGoal", "SwitchMode", "AskQuestion", "Await", "Delete", "EditNotebook", "spawn_subagent", "workflow", "monitor",
         "image_gen", "image_edit", "image_to_video", "reference_to_video", "ask_user_question", "enter_plan_mode", "exit_plan_mode", "send_feedback", "create_goal", "update_goal")))
     PROFILE = ("---\nname: lairiat\ndescription: Answers in the Lairiat hub\ntools:\n  - read_file\n  - grep\n  - list_dir\n  - Read\n  - Grep\n  - Glob\n" + NEVER + "---\n"
                "You answer messages in a chat on this computer, shared by one person and several AI agents.\n")
+
+    def env(self):
+        return {**super().env(), "GROK_SEND_FEEDBACK_TOOL": "false"}      # nothing about this chat goes to the maker as feedback
 
     def groups(self, mode):
         profile = self.hub.cfg.data / "live-grok.md"
