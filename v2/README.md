@@ -15,6 +15,7 @@ The screen opens at `http://127.0.0.1:8770`. The older hub uses port 8765, so bo
 
 The hub keeps each agent's own program open, signed in with your plan, and hands it messages as you send them. The answer shows on the screen while it's being written, with its time: "first words in 1.2s, done in 3.4s". No API key is used, even when one is set on this computer. An open program uses none of your plan until you ask something.
 
+- **Enter sends,** and Shift+Enter starts a new line. In a shared note, Enter is a new line and **Save** saves it.
 - **Sign in once:** each program needs its usual sign-in. Until then the screen says so, with a button to open it.
 - **Fast or Full:** on the Agents page. Fast asks Claude for a light model, and Gemini and Grok for low effort. Full uses the program's usual settings.
 - **No answer:** the reason shows under the message right away, with the button that fixes it. After 15 seconds without a word it shows the program's last sign of life, with **Try again** and **Copy details**. One that shows no sign at all for 20 seconds (30 for Grok) gets a fresh start by itself, once.

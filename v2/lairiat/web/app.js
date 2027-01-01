@@ -248,8 +248,17 @@ function mention() {          // "@claude/website " in the text picks that sessi
 }
 function remember() { try { localStorage.setItem('lairiat-to', JSON.stringify([...S.to])); } catch {} }
 function saveDraft() { try { localStorage.setItem('lairiat-draft', $('text').value); } catch {} }
+// Enter presses the box's own button, and Shift+Enter starts a new line. A note is written over many lines, so its box doesn't use this.
+function enterSends(box, button) {
+  box.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' || e.shiftKey || e.altKey || e.isComposing || e.keyCode === 229) return;      // 229: an input method is still putting a word together
+    e.preventDefault();
+    if (!e.repeat && box.value.trim() && !button.disabled) button.click();
+  });
+  box.setAttribute('enterkeyhint', 'send'); return box;
+}
 async function send(e) {
-  e?.preventDefault(); oops();
+  e?.preventDefault(); if ($('go').disabled) return; oops();
   const body = $('text').value.trim(); if (!body) return $('text').focus();
   if ($('need').checked && !S.to.size) return oops(new Error('Pick who should answer, or turn off “Needs an answer”.'));
   $('go').disabled = true;
@@ -257,7 +266,8 @@ async function send(e) {
   try {
     addMsg(await api('POST', '/api/messages', {to: [...S.to], body, kind: $('need').checked ? 'ask' : 'message', project: $('project').value.trim(),
       reply_to: S.re, client_id: S.sending.id}));
-    $('text').value = ''; S.sending = null; saveDraft(); unreply(); toEnd();
+    if ($('text').value.trim() === body) $('text').value = '';      // what was typed since stays
+    S.sending = null; saveDraft(); unreply(); toEnd();
   } catch (err) { oops(err); }
   $('go').disabled = false; $('text').focus();
 }
@@ -355,9 +365,12 @@ async function drawAgents() {
     const quick = [...S.msgs.values()].filter(m => m.sender === a.name && m.took).slice(-20).map(m => fair(m.took));
     const paste = h('textarea', {rows: 4, 'aria-label': `Answer from ${a.label}`, placeholder: `Paste ${a.label}’s answer`});
     const say = h('p.bad', {role: 'alert'});
-    const carry = h('div.carry', {hidden: true}, paste, h('div.row', {}, h('button.go', {type: 'button', onclick: async () => {
+    const post = h('button.go', {type: 'button', onclick: async () => {
+      post.disabled = true;
       try { await api('POST', '/api/messages', {as: a.name, to: [], body: paste.value, reply_to: waiting[0].seq, kind: 'result'}); drawAgents(); } catch (e) { say.textContent = e.message; }
-    }}, waiting[0] ? `Post as the answer to “${short(waiting[0].body, 40)}”` : 'Post')), say);
+      post.disabled = false;
+    }}, waiting[0] ? `Post as the answer to “${short(waiting[0].body, 40)}”` : 'Post');
+    const carry = h('div.carry', {hidden: true}, enterSends(paste, post), h('div.row', {}, post), say);
     return h('div.crewcard', {}, loop(a.name, mood(a)), h('div', {}, h('h3', {}, a.label), h('p', {}, condition(a)),
       quick.length ? h('p', {}, 'First words usually in ', h('b', {}, secs(middle(quick.map(t => t.first)))), ', done in ', h('b', {}, secs(middle(quick.map(t => t.total)))), ', from when it got your message.') : null,
       a.line?.why && ['failed', 'signin'].includes(a.line.state) ? h('p.bad', {}, a.line.why) : null,
@@ -398,7 +411,7 @@ const mine = () => [...S.asks.values()].filter(a => a.agent === S.me && OPEN.inc
 const theirs = () => [...S.asks.values()].filter(a => a.agent !== S.me && OPEN.includes(a.state)).sort((a, b) => (b.state === 'stuck') - (a.state === 'stuck') || a.seq - b.seq);
 const srcOf = a => S.msgs.get(a.seq) || a;
 async function answer(a, text, card) {
-  try { await api('POST', '/api/messages', {to: [], body: text, reply_to: a.seq, kind: 'result'}); } catch (e) { card.append(h('p.bad', {role: 'alert'}, e.message)); }
+  try { await api('POST', '/api/messages', {to: [], body: text, reply_to: a.seq, kind: 'result'}); return true; } catch (e) { card.querySelector(':scope>.bad')?.remove(); card.append(h('p.bad', {role: 'alert'}, e.message)); }
 }
 function drawSide() {
   // Don't redraw under someone's typing: an answer half written stays put.
@@ -409,9 +422,13 @@ function drawSide() {
   if (typing) return;
   const cards = me.map(a => {
     const m = srcOf(a), box = h('textarea', {rows: 2, 'aria-label': 'Your answer', placeholder: 'Your answer'});
+    const go = h('button.go', {type: 'button', onclick: async () => { if (!box.value.trim()) return box.focus(); go.disabled = true;
+      if (await answer(a, box.value, card)) { box.value = ''; drawSide(); }      // after Enter the cursor is still in the box, which would hold the card in place
+      go.disabled = false; }}, 'Answer');
+    enterSends(box, go);
     const card = h('div.card.ask', {}, h('div.who', {}, h('strong', {}, m === a ? full(a.sender + (a.from_seat ? `/${a.from_seat}` : '')) : fromName(m)), m.project ? h('span', {}, m.project) : null, h('span.at', {}, tick(a.created))), rich(m.body),
       m.options?.length ? h('div.row', {}, m.options.map(o => h('button', {type: 'button', onclick: () => answer(a, o, card)}, o))) : null,
-      box, h('div.row', {}, h('button.go', {type: 'button', onclick: () => box.value.trim() ? answer(a, box.value, card) : box.focus()}, 'Answer'),
+      box, h('div.row', {}, go,
         h('button', {type: 'button', onclick: () => move(a, 'done')}, 'No answer needed')));
     return card;
   });
@@ -583,7 +600,7 @@ async function start() {
 
 /* ---- wiring ---- */
 $('say').addEventListener('submit', send);
-$('text').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(e); });
+enterSends($('text'), $('go'));
 $('text').addEventListener('input', () => { saveDraft(); mention(); });
 $('setup').addEventListener('click', e => { if (e.target === $('setup')) closeSetup(); });
 $('re-x').addEventListener('click', unreply);
