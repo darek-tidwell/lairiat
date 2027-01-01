@@ -1,6 +1,8 @@
 """python -m lairiat [serve | setup | check | send | reply | wait | mcp | hook | key | import]"""
 import argparse
 import json
+import os
+import subprocess
 import sys
 import time
 import webbrowser
@@ -9,7 +11,22 @@ from . import __version__
 from .config import OPERATOR, Config, fail, which
 
 
-def serve(a):
+def close_other(there):
+    """End a hub of another version, with the programs it has open. Messages are kept in the log, so nothing said is lost."""
+    pid = there.get("pid")
+    if not isinstance(pid, int) or pid < 5 or pid == os.getpid():
+        return False
+    try:
+        if os.name == "nt":
+            return subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=15).returncode == 0
+        import signal
+        os.kill(pid, signal.SIGINT)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def serve(a, again=False):
     from .server import Hub
     cfg = Config()
     if a.port is not None:
@@ -25,6 +42,16 @@ def serve(a):
                 there = json.load(r)
                 if there.get("app") == "lairiat":
                     if there.get("version") != __version__:
+                        # Somebody who starts this version by hand wants this one. The one at sign-in leaves a running hub alone.
+                        if a.open and not again and close_other(there):
+                            print(f"Closed Lairiat {there.get('version')}, which was still running.", flush=True)
+                            for _ in range(50):
+                                time.sleep(0.2)
+                                try:
+                                    urllib.request.urlopen(url + "/api/health", timeout=1).close()
+                                except OSError:
+                                    break
+                            return serve(a, True)
                         fail(f"Another version of Lairiat ({there.get('version')}) is still running. Close its window, then start this one again.")
                     print(f"Lairiat is already running at {url}")
                     if a.open:

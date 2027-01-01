@@ -1120,6 +1120,31 @@ class CommandLine(Base):
                            env={**os.environ, "LAIRIAT_DATA": self.tmp.name, "LAIRIAT_PORT": str(self.port), "GROK_HOOK_EVENT": "stop"})
         self.assertEqual((r.stdout, self.st._ask(m["seq"], "claude")["state"]), (b"", "waiting"))
 
+    def test_starting_a_new_version_closes_the_old_one(self):
+        import shutil
+        self.hub.stop()
+        old = Path(self.tmp.name) / "old"
+        shutil.copytree(ROOT / "lairiat", old / "lairiat", ignore=shutil.ignore_patterns("__pycache__"))
+        (old / "lairiat" / "__init__.py").write_text('__version__ = "0.1"\n')
+        env = {**os.environ, "LAIRIAT_DATA": str(Path(self.tmp.name) / "d"), "LAIRIAT_PORT": str(self.port), "BROWSER": "true", "PYTHONIOENCODING": "utf-8"}
+        Path(env["LAIRIAT_DATA"]).mkdir()
+        (Path(env["LAIRIAT_DATA"]) / "config.json").write_text(json.dumps({"port": self.port, "agents": {n: {"live": {"enabled": False}} for n in ("claude", "gemini", "grok")}}))
+        no_browser = "import sys, webbrowser; webbrowser.open = lambda u: 0; from lairiat.__main__ import main; sys.exit(main())"
+
+        def start(at, *args):
+            p = subprocess.Popen([sys.executable, "-c", no_browser, "serve", *args], cwd=at, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+            self.addCleanup(lambda: (p.kill(), p.wait(), p.stdout.close()))
+            return p
+        first = start(old)
+        self.assertIn("Lairiat 0.1 is running", first.stdout.readline())
+        quiet = start(ROOT)
+        self.assertIn("still running", quiet.communicate(timeout=20)[0])
+        self.assertIsNone(first.poll(), "only a start by hand closes it")
+        new = start(ROOT, "--open")
+        self.assertIn("Closed Lairiat 0.1", new.stdout.readline())
+        self.assertIn("is running at", new.stdout.readline())
+        first.wait(10)
+
     def test_hook_is_silent_when_the_hub_is_down(self):
         self.hub.stop()
         r = self.run_it("hook", "stop", stdin="{}")
