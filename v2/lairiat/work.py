@@ -294,7 +294,7 @@ class WorkClaude(AtWork, Claude):
 class WorkGrok(AtWork, Grok):
     # The same tools have other names in Grok's Windows version. A list in which it knows none of the names gives it everything it has.
     PROFILE = ("---\nname: lairiat-work\ndescription: Works on code in Lairiat\ntools:\n  - read_file\n  - grep\n  - list_dir\n  - search_replace\n  - write\n"
-               "  - run_terminal_command\n  - todo_write\n  - Read\n  - Grep\n  - Glob\n  - StrReplace\n  - Write\n  - Shell\n  - TodoWrite\n---\nYou change code in your own copy of a project, for one person who reads what you did.\n")
+               "  - run_terminal_command\n  - todo_write\n  - Read\n  - Grep\n  - Glob\n  - StrReplace\n  - Write\n  - Shell\n  - TodoWrite\n" + Grok.NEVER + "---\nYou change code in your own copy of a project, for one person who reads what you did.\n")
 
     def groups(self, mode):
         profile = self.hub.cfg.data / "work-grok.md"
@@ -306,18 +306,20 @@ class WorkGrok(AtWork, Grok):
         return [("", ["--trust", "agent", "--no-leader", "--agent-profile", str(profile)]), ("the speed setting", self.cfg.get("full", [])), ("", ["stdio"])]
 
     def hello(self):
-        self.asked_about, self.going = set(), lambda: True
+        self.asked_about, self.steps, self.going = set(), {}, lambda: True
         super().hello()
 
     def call(self, method, params, hear, going, until):
         self.going = going
 
         def listen(u):
-            if u.get("sessionUpdate") in ("tool_call", "tool_call_update") and isinstance(u.get("rawInput"), dict) and u.get("toolCallId") not in self.asked_about:
+            if u.get("sessionUpdate") in ("tool_call", "tool_call_update") and u.get("toolCallId") not in self.asked_about:
                 tool, given = self.step(u)
-                # It should have asked first. A step that goes past the rules ends the program there and then.
-                if u.get("status") in ("completed", "in_progress") and tool and judge(self.work, tool, given)[0] != "yes":
-                    self.hub.work.passed_by(self.line, tool)
+                was = self.steps.setdefault(u.get("toolCallId"), ["", {}])      # later updates of a step don't repeat what it is
+                was[:] = [tool or was[0] or str(u.get("title") or ""), given or was[1]]
+                # It should have asked first. A step that goes past the rules ends the program there and then. One that failed by itself did nothing.
+                if u.get("status") in ("completed", "in_progress") and judge(self.work, *was)[0] != "yes":
+                    self.hub.work.passed_by(self.line, was[0] or "a step without a name")
                     raise RuntimeError("Grok's program took a step without asking Lairiat, so it was stopped. Work mode needs a Grok version that asks.")
             if hear:
                 hear(u)
