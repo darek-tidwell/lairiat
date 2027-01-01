@@ -119,7 +119,7 @@ function speed(t) {      // the one number worth reading when an answer felt slo
 const fair = t => t && t.wait == null ? {wait: t.hub, first: Math.max(0, t.first - t.hub), total: Math.max(0, t.total - t.hub)} : t;
 function slowly(a, x, last) {
   const n = label(a.agent), b = (text, fn) => h('button.fix', {type: 'button', onclick: async e => { try { await fn(e.target); } catch (err) { oops(err); } }}, text);
-  return h('div.slow', {}, h('p', {}, last === 'no sign yet' ? `No sign from ${n} yet. After 20 seconds without one, Lairiat starts it afresh by itself, once.` : `No words yet, but ${n} is running. Its last sign was “${last}”.`),
+  return h('div.slow', {}, h('p', {}, last === 'no sign yet' ? `No sign from ${n} yet. If that goes on, Lairiat starts it afresh by itself, once.` : `No words yet, but ${n} is running. Its last sign was “${last}”.`),
     h('div.row', {}, b('Try again', () => api('POST', `/api/requests/${a.seq}/any`, {agent: a.agent})), b('Stop', () => api('POST', `/api/requests/${a.seq}/drop`, {agent: a.agent})),
       b('Copy details', async t => copy((await api('GET', `/api/details?agent=${a.agent}`)).text, t))));
 }

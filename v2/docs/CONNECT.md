@@ -57,7 +57,7 @@ Grok Build also loads the servers in Claude Code's list. Keep the name `lairiat`
 
 The hub opens one program for each agent and keeps it: `claude -p --input-format stream-json`, `agy --input-format stream-json` and `grok agent stdio`. The full commands are in `lairiat/live.py`. Your own servers, hooks and skills aren't loaded for Claude, because they slow every message. After 25 answers a fresh program takes over.
 
-Claude and Grok load Lairiat's own tools before the first answer. If those don't start, the program goes on without them after 5 seconds, and if it stays silent anyway, Lairiat opens it without them and says so on the Agents page.
+Claude and Grok load Lairiat's own tools before the first answer. If those don't start, Claude goes on without them after 5 seconds. If a program stays silent anyway, Lairiat opens it without them and says so on the Agents page.
 
 **Copy details** holds the program's path and version, the kinds of its last lines, its last errors and the last test. Messages are left out, and so are your user folder, e-mail addresses and anything that looks like a key.
 

@@ -114,8 +114,8 @@ line.drop(True)
 time.sleep(1)
 began = time.time()
 turn(lambda tools: None)
-print(f"  answered after {time.time() - began:.1f} s, without the tools: {line.bare}")
-assert time.time() - began < 40
+print(f"  answered after {time.time() - began:.1f} s, without the tools: {line.bare}", list(line.prog.signs) if line.prog else line.past["signs"])
+assert time.time() - began < 55
 hub.stop()
 assert pages == ["checked"], "the live agent couldn't use the hub"
 print("ok")

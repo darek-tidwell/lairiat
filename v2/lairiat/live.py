@@ -94,6 +94,7 @@ class Program:
     """One open program that speaks JSON, a line at a time."""
     name = program = ""
     fast = ()
+    quiet = QUIET_SECONDS
 
     def __init__(self, hub, agent, cfg):
         self.hub, self.agent, self.cfg = hub, agent, cfg
@@ -104,8 +105,8 @@ class Program:
 
     def env(self):
         keep = {k: v for k, v in os.environ.items() if k.upper() not in API_KEYS}
-        # Claude Code and Grok load Lairiat's tools before the first answer and wait 30 seconds or more for them, in silence. They take
-        # well under one. Both makers document this setting.
+        # Claude Code loads Lairiat's tools before its first answer and waits 30 seconds for them, in silence. They take well under one.
+        # Grok documents the same setting.
         return {"MCP_TIMEOUT": "5000", "CLAUDE_CODE_MCP_STARTUP_WAIT_MS": "5000", **keep, "LAIRIAT_AGENT": self.agent, "LAIRIAT_LIVE": "1", "LAIRIAT_DATA": str(self.hub.cfg.data), "LAIRIAT_PORT": str(self.hub.port()),
                 "PYTHONIOENCODING": "utf-8", **{k: str(v) for k, v in (self.cfg.get("env") or {}).items()}}
 
@@ -183,18 +184,22 @@ class Program:
             except queue.Empty:
                 if not going():
                     raise Stopped()
-                if self.asked and not self.heard and time.monotonic() - self.asked > float(self.cfg.get("quiet_seconds", QUIET_SECONDS)):
+                if self.asked and not self.heard and time.monotonic() - self.asked > float(self.cfg.get("quiet_seconds", self.quiet)):
                     raise Silent(f"{self.program} took the message and then showed no sign of it. " + " ".join(list(self.errors)[-2:]))
                 if time.monotonic() > until:
                     raise Late("No answer in time, so it was stopped.")
                 continue
             if d is None:
                 raise self.ended()
-            self.heard = True
+            self.heard = self.heard or self.at_work(d)
             sign = self.sign(d)
             if sign and (not self.signs or self.signs[-1] != sign):
                 self.signs.append(sign)
             return d
+
+    def at_work(self, d):
+        """Whether this line shows that the message itself has been taken up."""
+        return True
 
     @staticmethod
     def sign(d):
@@ -393,6 +398,13 @@ class Grok(Program):
                     e = d["error"]
                     raise trouble(f"{e.get('message')}. {e.get('data') or ''}" if isinstance(e, dict) else e)
                 return d.get("result") or {}
+
+    quiet = 30
+
+    def at_work(self, d):
+        # While it waits for tools that don't start (a minute, whatever it is told), it goes on reporting about itself.
+        kind = ((d.get("params") or {}).get("update") or {}).get("sessionUpdate", "") if d.get("method") == "session/update" else ""
+        return "id" in d or kind.startswith(("agent_", "tool_call", "plan"))
 
     @staticmethod
     def allow(d):

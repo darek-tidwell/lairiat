@@ -17,7 +17,7 @@ The hub keeps each agent's own program open, signed in with your plan, and hands
 
 - **Sign in once:** each program needs its usual sign-in. Until then the screen says so, with a button to open it.
 - **Fast or Full:** on the Agents page. Fast asks Claude for a light model, and Gemini and Grok for low effort. Full uses the program's usual settings.
-- **No answer:** the reason shows under the message right away, with the button that fixes it. After 15 seconds without a word it shows the program's last sign of life, with **Try again** and **Copy details**. One that shows no sign at all for 20 seconds gets a fresh start by itself, once.
+- **No answer:** the reason shows under the message right away, with the button that fixes it. After 15 seconds without a word it shows the program's last sign of life, with **Try again** and **Copy details**. One that shows no sign at all for 20 seconds (30 for Grok) gets a fresh start by itself, once.
 - **Test:** on the Agents page. It asks the real program for one word. If that fails, it leaves out one part of the command at a time and names the part that stops it. Each try is a short message on your plan.
 - **Older messages:** those sent before Lairiat last started wait until you press **Answer it now**.
 - **Off:** switch off "Live replies" for an agent, or "Pause replies" for all of them.
