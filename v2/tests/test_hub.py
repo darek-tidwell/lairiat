@@ -16,12 +16,15 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from lairiat import importer, install, setup                                  # noqa: E402
 from lairiat.client import Client, HubDown, HubError           # noqa: E402
-from lairiat.config import Config                              # noqa: E402
+from lairiat.config import Config, merge                              # noqa: E402
 from lairiat.mcp import Shim                                   # noqa: E402
 from lairiat.server import Hub                                 # noqa: E402
 from lairiat.store import Refused, Store                       # noqa: E402
 
 FAKE = str(Path(__file__).with_name("fake_agent.py"))
+FAKE_LIVE = str(Path(__file__).with_name("fake_live.py"))
+# No test may open a real agent program that happens to be on this computer.
+NO_LIVE = {"agents": {n: {"live": {"enabled": False}} for n in ("claude", "gemini", "grok")}}
 
 
 def until(fn, seconds=8, every=0.02):
@@ -40,7 +43,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
-        self.cfg = Config(self.tmp.name, self.overrides)
+        self.cfg = Config(self.tmp.name, merge(NO_LIVE, self.overrides))
         self.hub = Hub(self.cfg)
         self.port = self.hub.start(0)
         self.cfg.values["port"] = self.port
@@ -297,7 +300,10 @@ class Files(Base):
 
 def fake(mode, **kw):
     argv = [sys.executable, FAKE, mode] + (["--prompt-file", "{prompt_file}"] if mode == "grok" else [])
-    return {"wake": {"enabled": True, "argv": argv, **kw}}
+    kw = {**{"claude": dict(resume=["--resume", "{session}"], input="stdin", text_field="result", session_field="session_id", error_field="is_error"),
+             "agy": dict(input="stream-json", text_field="response", session_field="conversation_id", error_field="error"),
+             "grok": dict(input="file", text_field="text", session_field="sessionId", error_field="error")}.get(mode, dict(input="stdin", text_field="result", session_field="x")), **kw}
+    return {"live": None, "wake": {"enabled": True, "argv": argv, **kw}}
 
 
 class Waking(Base):
@@ -314,7 +320,7 @@ class Waking(Base):
             seen = json.loads((self.cfg.data / f"seen-{mode}.json").read_text(encoding="utf-8"))
             self.assertIn(self.NASTY, seen["prompt"])
             self.assertFalse([a for a in seen["args"] if "calc.exe" in a], "message text must never reach a command line")
-        print(f"\n  three sleeping agents woken in turn: {time.perf_counter() - t0:.1f} s, of which the hub waits 1.5 s each")
+        print(f"\n  three sleeping agents woken in turn: {time.perf_counter() - t0:.1f} s, of which the hub waits 0.5 s each")
         self.assertFalse(list(self.cfg.data.glob("lairiat-*.md")), "prompt files are cleaned up")
 
     def test_second_request_continues_the_same_conversation(self):
@@ -364,16 +370,187 @@ class WakingBadly(Base):
         self.assertEqual(self.st._ask(b["seq"], "grok")["state"], "waiting")
 
 
-class OffByDefault(Base):
+class Off(Base):
+    overrides = {"agents": {"claude": {"live": None, "wake": {"argv": [sys.executable, FAKE, "claude"]}}}}
+
     def test_no_program_is_ever_started_until_switched_on(self):
         self.st.post("you", "all", "x", kind="ask")
         time.sleep(2.2)
         self.assertTrue(all(a["state"] == "waiting" for a in self.st.asks()))
-        self.assertFalse(any(self.hub.runner.wake(n)["enabled"] for n in self.cfg.agents))
 
     def test_switch_is_remembered(self):
         self.screen("POST", "/api/settings", {"wake": {"claude": True}})
         self.assertTrue(Config(self.tmp.name).agents["claude"]["wake"]["enabled"])
+
+
+def live(mode, **kw):
+    return {"live": {"enabled": True, "command": [sys.executable, FAKE_LIVE, mode], **kw}}
+
+
+class Live(Base):
+    """One open program per agent, fed as messages come."""
+    overrides = {"agents": {"claude": live("claude"), "gemini": live("agy"), "grok": live("grok")}}
+
+    def line(self, name):
+        return self.hub.live.lines[name].status()
+
+    def ready(self, *names):
+        for n in names or ("claude", "gemini", "grok"):
+            until(lambda: self.line(n)["state"] == "ready")
+
+    def ask(self, name, text, state="done", **kw):
+        m = self.st.post(kw.pop("sender", "you"), [name], text, kind="ask", **kw)
+        until(lambda: self.st._ask(m["seq"], name)["state"] == state, 12)
+        return m
+
+    def answer(self, m):
+        return next(x for x in self.st.messages() if x["reply_to"] == m["seq"])
+
+    def wrote(self, name):
+        f = self.cfg.data / name
+        return [json.loads(x) if x[:1] in "{\"" else x for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
+
+    def test_each_agent_answers_at_once_from_one_open_program(self):
+        with unittest.mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "x", "XAI_API_KEY": "x", "GEMINI_API_KEY": "x"}):
+            self.ready()
+            took = []
+            for name, mode in (("claude", "claude"), ("gemini", "agy"), ("grok", "grok")):
+                for i in range(3):
+                    m = self.ask(name, Waking.NASTY + str(i))
+                    r = self.answer(m)
+                    self.assertEqual((r["sender"], r["body"], r["door"]), (name, f"{mode} says: pong é", "live"))
+                    took.append(r["took"]["total"])
+                starts = self.wrote("starts-" + mode)
+                self.assertEqual(len(starts), 1, "one program answers them all")
+                self.assertEqual(starts[0]["keys"], [], "no API key reaches it, so nothing is billed by use")
+                self.assertFalse([a for a in starts[0]["args"] if "calc.exe" in a], "message text must never reach a command line")
+                self.assertIn(Waking.NASTY, self.wrote("prompts-" + mode)[0])
+        print(f"\n  nine live answers from stand-in programs: {sorted(took)[4]} ms in the middle, {max(took)} ms at most")
+        self.assertEqual(self.wrote("permissions")[:2], ["lairiat__hub_ask y", "run_terminal_cmd n"])
+        self.assertIn("gemini-helium-low", self.wrote("starts-agy")[0]["args"])
+
+    def test_words_show_while_it_writes(self):
+        self.ready("claude")
+        self.ask("claude", "STREAM")
+        seen = [d["text"] for _, k, d in self.st.ring if k == "typing"]
+        self.assertEqual(seen[0], "claude says: ")
+        self.assertEqual(self.st.writing, {})
+
+    def test_a_thread_is_given_once_then_only_what_is_new(self):
+        self.ready("claude")
+        m = self.ask("claude", "the first thing")
+        self.ask("claude", "the second thing", reply_to=m["seq"])
+        first, second = self.wrote("prompts-claude")
+        self.assertIn("You are claude", first)
+        self.assertIn("the second thing", second)
+        self.assertNotIn("the first thing", second)
+        self.assertNotIn("You are claude", second)
+
+    def test_signed_out_is_said_at_once_and_heals_by_itself(self):
+        self.ready()
+        (self.cfg.data / "signed-out").write_text("")
+        for n in ("claude", "gemini", "grok"):
+            self.hub.live.lines[n].drop()
+            self.hub.live.lines[n].retry()
+        began = time.monotonic()
+        m = [self.st.post("you", [n], "hi", kind="ask") for n in ("claude", "gemini", "grok")]
+        for n in ("claude", "gemini", "grok"):
+            until(lambda: self.line(n)["state"] == "signin", 6)
+        print(f"\n  signed out, shown after {time.monotonic() - began:.1f} s")
+        self.assertTrue(all(a["state"] == "waiting" for a in self.st.asks()))
+        (self.cfg.data / "signed-out").unlink()
+        for x, n in zip(m, ("claude", "gemini", "grok")):
+            until(lambda: self.st._ask(x["seq"], n)["state"] == "done", 15)
+
+    def test_a_crash_is_tried_once_more_then_said(self):
+        self.ready("claude")
+        self.assertIn("pong", self.answer(self.ask("claude", "CRASH"))["body"])
+        m = self.ask("claude", "CRASH-ALWAYS", "stuck")
+        self.assertIn("segfault again", self.st._ask(m["seq"], "claude")["note"])
+        self.ask("claude", "fine again")
+
+    def test_a_limit_is_said_at_once(self):
+        self.ready("claude")
+        m = self.ask("claude", "LIMIT", "stuck")
+        self.assertIn("session limit", self.st._ask(m["seq"], "claude")["note"])
+
+    def test_dropping_or_pausing_stops_it(self):
+        self.ready("claude")
+        m = self.st.post("you", ["claude"], "SLOW", kind="ask")
+        until(lambda: self.line("claude")["state"] == "answering")
+        self.screen("POST", f"/api/requests/{m['seq']}/drop", {"agent": "claude"})
+        self.ready("claude")
+        self.assertEqual(self.st._ask(m["seq"], "claude")["state"], "dropped")
+        self.screen("POST", "/api/settings", {"paused": True})
+        until(lambda: self.line("claude")["state"] == "paused")
+        m = self.st.post("you", ["claude"], "later", kind="ask")
+        time.sleep(0.5)
+        self.assertEqual(self.st._ask(m["seq"], "claude")["state"], "waiting")
+        self.screen("POST", "/api/settings", {"paused": False})
+        until(lambda: self.st._ask(m["seq"], "claude")["state"] == "done")
+
+    def test_open_sessions_get_what_names_them_and_the_line_gets_the_rest(self):
+        self.ready("claude")
+        got = []
+        c = Client("claude", self.cfg, who={"X-Lairiat-Session": "s1", "X-Lairiat-Name": "website"})
+        t = threading.Thread(target=lambda: got.extend(c.wait(6)["requests"]))
+        t.start()
+        until(lambda: self.st.presence["claude"]["waiting"])
+        self.ask("claude", "for anyone")
+        self.assertEqual(got, [])
+        m = self.st.post("you", ["claude/website"], "for that one", kind="ask")
+        t.join(8)
+        self.assertEqual([a["seq"] for a in got], [m["seq"]])
+
+    def test_switch_and_speed_are_kept(self):
+        self.ready("claude")
+        self.screen("POST", "/api/settings", {"mode": {"claude": "full"}})
+        until(lambda: len(self.wrote("starts-claude")) == 2)
+        self.assertNotIn("haiku", self.wrote("starts-claude")[1]["args"])
+        self.screen("POST", "/api/settings", {"live": {"claude": False}})
+        until(lambda: self.line("claude")["state"] == "off")
+        self.assertEqual(Config(self.tmp.name).agents["claude"]["live"]["enabled"], False)
+        self.assertEqual(self.screen("POST", "/api/settings", {"mode": {"claude": "warp"}})[0], 400)
+
+    def test_agents_can_ask_each_other_through_the_line(self):
+        self.ready("claude", "grok")
+        m = self.st.post("you", ["claude"], "SLOW", kind="ask")
+        until(lambda: self.hub.live.lines["claude"].ask)
+        c = Client("claude", self.cfg, who={"X-Lairiat-Live": 1})
+        out = Shim(c, live=True).tool("hub_ask", {"to": "grok", "text": "what do you think?"})
+        self.assertIn("grok says: pong é", out)
+        asked = next(x for x in self.st.messages() if x["body"] == "what do you think?")
+        self.assertEqual((asked["reply_to"], asked["hops"]), (m["seq"], 1), "it sits under the request that led to it")
+        self.assertEqual(self.st._ask(m["seq"], "claude")["state"], "working", "asking someone else doesn't answer the person")
+        self.st.post("claude", ["grok"], "SLOW", kind="ask")
+        until(lambda: self.hub.live.lines["grok"].ask)
+        with self.assertRaisesRegex(HubError, "waiting for your answer"):
+            Shim(Client("grok", self.cfg, who={"X-Lairiat-Live": 1}), live=True).tool("hub_ask", {"to": "claude", "text": "and you?"})
+
+
+class LiveTrouble(Base):
+    def begin(self, flag, **agents):
+        (self.cfg.data / flag).write_text("")
+        for n, a in agents.items():
+            self.cfg.agents[n]["live"].update(a["live"])
+
+    def test_without_the_quick_setting(self):
+        self.begin("no-fast", claude=live("claude"))
+        until(lambda: self.hub.live.lines["claude"].state == "ready")
+
+    def test_a_program_that_cannot_start_says_why_within_seconds(self):
+        self.begin("broken", grok=live("grok"))
+        m = self.st.post("you", ["grok"], "hi", kind="ask")
+        until(lambda: self.hub.live.lines["grok"].state == "failed", 5)
+        self.assertIn("the disk is full", self.hub.live.lines["grok"].why)
+        (self.cfg.data / "broken").unlink()
+        self.screen("POST", "/api/retry", {"agent": "grok"})
+        until(lambda: self.st._ask(m["seq"], "grok")["state"] == "done")
+
+    def test_a_missing_program_is_named(self):
+        self.cfg.agents["gemini"]["live"].update(enabled=True, command=["no-such-program"])
+        until(lambda: self.hub.live.lines["gemini"].state == "missing")
+        self.assertEqual(self.hub.live.lines["gemini"].status()["program"], "no-such-program")
 
 
 class Mcp(Base):

@@ -73,6 +73,9 @@ main>section{flex:1;min-height:0;display:flex;flex-direction:column}
 .fold{max-height:320px;overflow:hidden;mask-image:linear-gradient(#000 80%,transparent)}
 .track{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:6px;font-size:14px;color:var(--dim)}
 .track b{font-weight:600}.waiting b,.seen b{color:var(--dim)}.working b{color:var(--brass)}.done b{color:var(--done)}.stuck b{color:var(--red)}
+.why{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin-inline-start:6px}.why:empty{display:none}
+.fix{border:1px solid var(--line);color:var(--ink);font-weight:600;min-height:28px;padding:2px 12px;font-size:14px}.fix:hover{border-color:var(--ink)}
+.writing .who span{color:var(--brass)}.writing .loop circle{stroke-dasharray:60 22}
 .act{display:flex;gap:2px;margin:2px 0 0 -12px;font-size:14px}.act button{min-height:30px;padding:3px 12px}
 .flash{animation:flash 1.6s}@keyframes flash{0%{background:var(--brass-bg)}}
 #fresh{position:absolute;bottom:calc(100% + 10px);left:50%;translate:-50%;background:var(--ink);color:var(--bg);font-weight:600;border-radius:20px;padding-inline:18px}
@@ -116,6 +119,7 @@ dialog section{display:grid;grid-template-columns:30px minmax(0,1fr);gap:12px;bo
 #board .card{background:var(--soft)}#board .text{max-height:120px}
 .crewcard{border-top:1px solid var(--line);padding:18px 0;display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:6px 16px;max-width:880px;align-items:start}
 .crewcard .loop{width:44px;height:44px}.crewcard h3{font-size:17px;font-weight:650}.crewcard p{color:var(--dim)}.crewcard p b{color:var(--ink);font-weight:600}.crewcard .bad{color:var(--red)}
+.liverow{display:grid;gap:6px;justify-items:start}.crewcard>.bad{grid-column:2/-1}.crewcard>.bad:empty{display:none}
 .crewcard>.row,.crewcard .carry,.crewcard .setup,.crewcard .seats{grid-column:2/-1}.carry{display:grid;gap:8px}
 #pages{display:grid;grid-template-columns:240px minmax(0,1fr);gap:24px;flex:1;min-height:0;align-items:start}
 #pages li button{width:100%;text-align:start;padding:8px 12px}#pages li button:hover{background:var(--soft)}#pages li button[aria-current=true]{background:var(--soft);font-weight:600}
@@ -135,6 +139,6 @@ dialog section{display:grid;grid-template-columns:30px minmax(0,1fr);gap:12px;bo
   #talk>header,#feed,#say,#work,#memory,#agents{padding-inline:16px}
   #talk>header{padding-block:8px}button,#to button,.act button,input:not([type=checkbox]),select{min-height:44px}
   #say{gap:6px;padding-top:8px}#project{flex:1;width:0}#pages{grid-template-columns:minmax(0,1fr)}
-  .crewcard{grid-template-columns:44px minmax(0,1fr)}.crewcard .switch{grid-column:2/-1}.seats li{grid-template-columns:8px minmax(0,1fr) auto}.seats small{display:none}
+  .crewcard{grid-template-columns:44px minmax(0,1fr)}.crewcard .switch,.crewcard .liverow{grid-column:2/-1}.seats li{grid-template-columns:8px minmax(0,1fr) auto}.seats small{display:none}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important}.loop.busy circle{stroke-dasharray:8 6}}

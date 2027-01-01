@@ -233,7 +233,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def post_message(self, who, q, body):
         door = "screen" if who == OPERATOR else (str(body.get("door") or "http")[:20])
-        reply_to, seat = body.get("reply_to"), self._seat(who)
+        reply_to, seat, closes = body.get("reply_to"), self._seat(who), body.get("closes", True) is not False
+        now = self._live_on(who)
+        if now and not reply_to:                         # said while answering a request, so it belongs under that one and doesn't close it
+            reply_to, closes = now, False
+            self._no_circle(who, body)
         if who == OPERATOR and body.get("as"):          # an answer carried over by hand from an app that can't reach the hub
             who, door = str(body["as"]), "carried"
             if who not in self.server.hub.cfg.agents:
@@ -242,8 +246,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
             who, body.get("to"), str(body.get("body") or ""), kind=str(body.get("kind") or "message"),
             project=str(body.get("project") or "")[:60], reply_to=int(reply_to) if reply_to else None,
             options=body.get("options") if isinstance(body.get("options"), list) else None, door=door,
-            client_id=str(body["client_id"])[:100] if body.get("client_id") else None, closes=body.get("closes", True) is not False, seat=seat)
+            client_id=str(body["client_id"])[:100] if body.get("client_id") else None, closes=closes, seat=seat)
         self._send(200, m)
+
+    def _live_on(self, who):
+        """The request that an agent's live line is answering, when this call comes from that line's own tools."""
+        line = self.server.hub.live.lines.get(who) if self.headers.get("X-Lairiat-Live") else None
+        return line.ask if line else None
+
+    def _no_circle(self, who, body):
+        """Two live agents waiting on each other would both sit there until the time ran out."""
+        st = self.server.hub.store
+        to = {str(t).strip().lower().lstrip("@") for t in (body.get("to") if isinstance(body.get("to"), list) else str(body.get("to") or "").split(","))}
+        if body.get("kind") == "ask":
+            for a in st.asks(who):
+                if a["state"] == "working" and a["sender"] in to:
+                    raise Refused(f"{a['sender']} is waiting for your answer to request {a['seq']}. Put your question in that answer instead.", 409)
+
+    def answers(self, who, q, body, seq):
+        msgs, left = self.server.hub.store.answers(int(seq), float(q.get("timeout") or 60))
+        self._send(200, {"messages": msgs, "waiting_for": left})
+
+    def retry(self, who, q, body):
+        self._operator_only(who)
+        line = self.server.hub.live.lines.get(str(body.get("agent") or ""))
+        if not line:
+            raise Refused("No such agent.", 404)
+        line.retry()
+        self._send(200, {"ok": True})
 
     def wait(self, who, q, body):
         agent = q.get("agent") or who
@@ -336,6 +366,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif what == "open":
             if not hub.installer.open(agent):
                 raise Refused(f"Open a terminal and run: {hub.installer.status(agent)['program']}", 409)
+            if agent in hub.live.lines:
+                hub.live.lines[agent].retry()
         else:
             hub.installer.start(agent)
         hub.tell_setup()
@@ -359,6 +391,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if name not in hub.cfg.agents:
                 raise Refused("No such agent.", 404)
             hub.runner.set_enabled(name, bool(on))
+        for name, on in (body.get("live") or {}).items():
+            hub.live.set(name, enabled=bool(on))
+        for name, mode in (body.get("mode") or {}).items():
+            hub.live.set(name, mode=str(mode))
         self._send(200, hub.snapshot(who))
 
     def _hook(self, name):
@@ -384,7 +420,8 @@ ROUTES = [
     ("GET", r"/api/messages", Handler.list_messages), ("POST", r"/api/messages", Handler.post_message),
     ("GET", r"/api/wait", Handler.wait), ("GET", r"/api/requests", Handler.list_asks),
     ("POST", r"/api/requests/(\d+)/(claim|release|fail|drop|done)", Handler.move_ask),
-    ("POST", r"/api/requests/(\d+)/any", Handler.any_session),
+    ("POST", r"/api/requests/(\d+)/any", Handler.any_session), ("GET", r"/api/requests/(\d+)/answers", Handler.answers),
+    ("POST", r"/api/retry", Handler.retry),
     ("GET", r"/api/who", Handler.who_is_open), ("POST", r"/api/name", Handler.name_session), ("POST", r"/api/leave", Handler.leave),
     ("GET", r"/api/setup", Handler.read_setup), ("POST", r"/api/setup", Handler.do_setup),
     ("POST", r"/api/(install|skip|open)", Handler.install),
@@ -400,6 +437,7 @@ class Hub:
     def __init__(self, cfg):
         from .files import FileDoor
         from .install import Installer
+        from .live import Lines
         from .runner import Runner
         from .store import Store
         self.cfg, self.started = cfg, time.time()
@@ -410,6 +448,7 @@ class Hub:
             cfg.key("hook-" + h)
         self.files = FileDoor(self)
         self.runner = Runner(self)
+        self.live = Lines(self)
         self.installer = Installer(self)
         self.http = None
         self._stop = threading.Event()
@@ -421,12 +460,14 @@ class Hub:
         st = self.store
         with st.cond:
             now = {"epoch": st.epoch, "tick": st.ticks, "messages": st.messages(limit=200), "requests": st.asks(),
-                   "memory": st.memory_list(), "paused": bool(st.setting("paused"))}
+                   "memory": st.memory_list(), "paused": bool(st.setting("paused")),
+                   "writing": [{"seq": s, "agent": a, "text": t} for (s, a), t in st.writing.items()]}
             agents = []
             for n, a in self.cfg.agents.items():
                 p = st.presence[n]
                 agents.append({"name": n, "label": a.get("label") or n.title(), "color": a.get("color") or "other",
-                               "last": p["last"], "live": p["waiting"] > 0, "how": p["how"], "seats": st.open_seats(n), **self.runner.status(n)})
+                               "last": p["last"], "live": p["waiting"] > 0, "how": p["how"], "seats": st.open_seats(n), **self.runner.status(n),
+                               "line": self.live.lines[n].status() if n in self.live.lines else None})
         return {**now, "me": who, "operator_label": self.cfg["operator_label"], "agents": agents,
                 "projects": self.cfg["projects"], "bridge": str(self.cfg.bridge), "version": __version__}
 
@@ -445,7 +486,11 @@ class Hub:
         self.http = Server(self, self.cfg["port"] if port is None else port)
         for fn in (self.http.serve_forever, self._sweeper, self.files.run, self.runner.run):
             threading.Thread(target=fn, daemon=True).start()
+        self.live.start()
         return self.http.server_port
+
+    def port(self):
+        return self.http.server_port if self.http else self.cfg["port"]
 
     def _sweeper(self):
         while not self._stop.wait(5):
@@ -455,6 +500,7 @@ class Hub:
         self._stop.set()
         self.files.stop()
         self.runner.stop()
+        self.live.stop()
         if self.http:
             self.http.shutdown()
             self.http.server_close()

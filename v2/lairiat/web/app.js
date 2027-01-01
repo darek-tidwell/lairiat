@@ -2,7 +2,7 @@
 {
 const $ = id => document.getElementById(id);
 const S = {agents: new Map(), msgs: new Map(), asks: new Map(), pages: [], projects: [], me: 'you', label: 'You', view: 'talk',
-  to: new Set(), re: null, only: '', who: '', q: '', found: null, newer: 0, page: null, bridge: '', setup: null, told: new Set()};
+  to: new Set(), re: null, only: '', who: '', q: '', found: null, newer: 0, page: null, bridge: '', setup: null, writing: new Map()};
 const OPEN = ['waiting', 'seen', 'working', 'stuck'];
 
 /* ---- small helpers ---- */
@@ -91,6 +91,39 @@ function rich(text) {
 }
 
 /* ---- talk ---- */
+// Why a request is still waiting, and the one press that moves it on. An agent that isn't answering must never look like one that is.
+function holdup(a) {
+  const x = S.agents.get(a.agent), line = x?.line, n = label(a.agent); if (!x) return null;
+  const btn = (text, fn) => h('button.fix', {type: 'button', onclick: e => { e.target.disabled = true; fn().catch(err => { e.target.disabled = false; oops(err); }); }}, text);
+  const any = () => btn(`Let any ${n} answer`, () => api('POST', `/api/requests/${a.seq}/any`, {agent: a.agent}));
+  if (a.seat) { const s = seatsOf(a.agent).find(s => s.name === a.seat); return s?.live ? null : [s ? `${a.seat} is busy or idle, and looks here when it finishes its turn.` : `No open ${n} session is called ${a.seat}.`, any()]; }
+  if (!line) return x.wake || x.live ? null : [`${n} isn’t listening, and waking it is off.`, btn('See Agents', async () => show('agents'))];
+  return {off: () => [`Live replies are off for ${n}, so only an open session can answer.`, btn('Turn on', () => api('POST', '/api/settings', {live: {[a.agent]: true}}))],
+    missing: () => S.setup?.agents[a.agent]?.installing ? [`Installing ${n}’s program.`] : [`The “${line.program}” program isn’t installed here, so ${n} can’t answer.`, btn('Set it up', async () => openSetup())],
+    starting: () => [`Opening ${n}.`],
+    signin: () => [`${n} needs you to sign in once.`, S.setup?.can_open ? btn('Open it to sign in', () => api('POST', '/api/open', {agent: a.agent})) : `Run “${line.program}” in a terminal.`, btn('Try again', () => api('POST', '/api/retry', {agent: a.agent}))],
+    failed: () => [`${n} couldn’t start: ${line.why}`, btn('Try again', () => api('POST', '/api/retry', {agent: a.agent}))],
+    paused: () => ['Replies are paused.', btn('Resume', () => api('POST', '/api/settings', {paused: false}))],
+    answering: () => [`${n} is on another request first.`], ready: () => [`Agents have asked ${n} a lot this hour, so this one waits its turn.`]}[line.state]?.() || null;
+}
+const secs = ms => `${(ms / 1000).toFixed(ms < 9950 ? 1 : 0)}s`;
+function speed(t) {      // the one number worth reading when an answer felt slow: whose seconds they were
+  return h('span', {title: `Lairiat handed it over in ${secs(t.hub)}. First words after ${secs(t.first)}, finished after ${secs(t.total)}.`}, `first words in ${secs(t.first)}, done in ${secs(t.total)}`);
+}
+function drawWriting() {
+  const keep = new Set(), stick = nearEnd();
+  for (const a of S.asks.values()) {
+    const x = S.agents.get(a.agent); if (!x?.line || a.state !== 'working' || S.found) continue;
+    const m = S.msgs.get(a.seq), k = `w${a.seq}-${a.agent}`, text = S.writing.get(k) || ''; if (!m || !shown(m)) continue;
+    keep.add(k); let n = $(k);
+    if (!n) $('log').append(n = h('article.msg.writing', {id: k, 'data-day': dayKey(Date.now())}, loop(a.agent, 'busy'), h('div', {}, h('div.who', {}, h('strong', {}, label(a.agent)),
+      h('span', {}, 'answering '), h('time.at', {'data-since': a.created}, span(Date.now() - a.created))), h('div.text'))));
+    if (n.dataset.n !== String(text.length)) { n.dataset.n = text.length; n.lastElementChild.lastElementChild.replaceWith(text ? rich(text) : h('p.none', {}, 'Thinking')); }
+    else if (!text && !n.querySelector('.none')) n.lastElementChild.lastElementChild.replaceWith(h('p.none', {}, 'Thinking'));
+  }
+  for (const n of document.querySelectorAll('.writing')) if (!keep.has(n.id)) { S.writing.delete(n.id); n.remove(); }
+  if (stick && keep.size && S.view === 'talk') $('feed').scrollTop = $('feed').scrollHeight;
+}
 const asksOf = seq => [...S.asks.values()].filter(a => a.seq === seq);
 function track(a) {
   const n = full(a.agent + (a.seat ? `/${a.seat}` : '')), say = {
@@ -99,13 +132,13 @@ function track(a) {
     working: [h('b', {}, `${n}: working `), tick(a.claimed || a.created)],
     done: [h('b', {}, `${n} answered `), `in ${span(a.closed - a.created)}`],
     stuck: [h('b', {}, `${n} is stuck. `), a.note || ''], dropped: [`${n}: dropped`]}[a.state];
-  return h(`span.${a.state}`, {title: a.state === 'waiting' ? a.note : null}, say);
+  return h(`span.${a.state}`, {title: a.state === 'waiting' ? a.note : null}, say, a.state === 'waiting' && a.agent !== S.me ? h('span.why', {}, holdup(a)) : null);
 }
 function msgNode(m) {
   const re = m.reply_to && S.msgs.get(m.reply_to), text = rich(m.body), asks = asksOf(m.seq);
   const n = h('article.msg', {id: `m${m.seq}`, 'data-day': dayKey(m.at)}, loop(m.sender), h('div', {},
     h('div.who', {}, h('strong', {}, fromName(m)), m.targets.length ? h('span', {}, `to ${toNames(m)}`) : null,
-      m.project ? h('span', {}, m.project) : null, m.door === 'carried' ? h('span', {}, 'pasted in by hand') : null,
+      m.project ? h('span', {}, m.project) : null, m.door === 'carried' ? h('span', {}, 'pasted in by hand') : null, m.took ? speed(m.took) : null,
       m.door === 'import' ? h('span', {}, 'from the old log') : null,
       h('time.at', {datetime: new Date(m.at).toISOString(), title: `Message ${m.seq}, ${new Date(m.at).toLocaleString()}`}, clock(m.at))),
     m.reply_to ? h('button.re', {type: 'button', onclick: () => jump(m.reply_to)}, re ? `Re: ${short(re.body)}` : `Re: message ${m.reply_to}`) : null,
@@ -131,13 +164,14 @@ function drawFeed(end = true) {
   }
   $('log').replaceChildren(...(out.length ? out : [h('p.none', {}, S.found || S.only || S.who ? 'Nothing matches.' : 'No messages yet. Pick an agent below and ask it something.')]));
   $('older').hidden = !!S.found || !S.msgs.size || Math.min(...S.msgs.keys()) <= 1;
-  $('clear').hidden = !(S.q || S.only || S.who);
+  $('clear').hidden = !(S.q || S.only || S.who); drawWriting();
   if (end) toEnd();
 }
 function addMsg(m) {
   if (S.msgs.has(m.seq)) return;
   S.msgs.set(m.seq, m); addProject(m.project);
   if (S.found || !shown(m)) return;
+  $(`w${m.reply_to}-${m.sender}`)?.remove();
   const stick = nearEnd() || m.sender === S.me, last = $('log').lastElementChild;
   if (last?.classList.contains('none')) $('log').replaceChildren();
   if (!last || last.dataset.day !== dayKey(m.at)) $('log').append(h('div.day', {}, dayName(m.at)));
@@ -225,9 +259,12 @@ function drawProjects() {
 
 /* ---- agents ---- */
 const live = a => a.live || Date.now() - (a.last || 0) < 45000;
-const busy = a => a.running || [...S.asks.values()].some(x => x.agent === a.name && x.state === 'working');
-const mood = a => busy(a) ? 'busy' : live(a) ? 'live' : '';
+const busy = a => a.running || a.line?.state === 'answering' || [...S.asks.values()].some(x => x.agent === a.name && x.state === 'working');
+const mood = a => busy(a) ? 'busy' : a.line?.state === 'ready' || live(a) ? 'live' : '';
 function condition(a) {
+  const l = a.line, open = seatsOf(a.name).length;
+  if (l && l.state !== 'off') return {missing: open ? 'Open, can’t answer live' : 'Not installed', starting: 'Opening', ready: 'Ready', answering: 'Answering', signin: 'Needs you to sign in', failed: 'Couldn’t start', paused: 'Paused'}[l.state];
+  if (l) return open ? 'Live replies off' : 'Off';
   return busy(a) ? 'Working' : a.live ? 'Listening' : live(a) ? 'Connected' : a.wake ? (S.paused ? 'Asleep, wake-ups paused' : 'Asleep, wakes when asked') : 'Asleep';
 }
 function drawCrew() {
@@ -243,7 +280,7 @@ function drawCrew() {
 async function loadSetup() { try { S.setup = await api('GET', '/api/setup'); } catch {} }
 async function setUp(path, body, say) {
   if (say) say.textContent = '';
-  try { S.setup = await api('POST', path, body); if (path === '/api/setup' && body.on) S.told.add(body.agent); } catch (e) { await loadSetup(); drawSetup(); if (S.view === 'agents') await drawAgents(); S.trouble = {...S.trouble, [body.agent]: e.message}; drawSetup(); if (S.view === 'agents') await drawAgents(); return drawCrew(); }
+  try { S.setup = await api('POST', path, body); } catch (e) { await loadSetup(); drawSetup(); if (S.view === 'agents') await drawAgents(); S.trouble = {...S.trouble, [body.agent]: e.message}; drawSetup(); if (S.view === 'agents') await drawAgents(); return drawCrew(); }
   if (S.trouble) delete S.trouble[body.agent];
   drawCrew(); drawSetup(); if (S.view === 'agents') drawAgents();
 }
@@ -252,8 +289,9 @@ function nextStep(n, small) {        // the one thing left to do for this agent,
   const p = S.setup?.agents[n]; if (!p) return null;
   const go = (text, fn) => h(small ? 'button.step' : 'button.go', {type: 'button', onclick: e => { e.target.disabled = true; fn(); }}, text);
   if (p.installing) return h(small ? 'span.step' : 'p', {}, small ? 'Installing' : `Installing ${p.label}. This can take a few minutes.`);
-  if (p.connected === 'off') return go('Connect', () => { if (small) { show('agents'); } setUp('/api/setup', {agent: n, on: true}); });
-  if (missing(p)) return go(small ? 'Install' : 'Download and install', () => { if (small) { openSetup(); drawCrew(); } else setUp('/api/install', {agent: n}); });
+  if (small && p.found && S.setup.can_open && S.agents.get(n)?.line?.state === 'signin') return go('Sign in', () => setUp('/api/open', {agent: n}));
+  if (p.connected === 'off' && (p.found || !small)) return go('Connect', () => { if (small) { show('agents'); } setUp('/api/setup', {agent: n, on: true}); });
+  if (small ? !p.found : missing(p)) return go(small ? 'Install' : 'Download and install', () => { if (small) { openSetup(); drawCrew(); } else setUp('/api/install', {agent: n}); });
   return null;
 }
 function setupPart(n) {
@@ -262,12 +300,12 @@ function setupPart(n) {
   const lines = [], row = h('div.row', {}, nextStep(n));
   const source = `Runs ${p.maker}’s own installer: `;
   if (p.connected === 'on') {
-    lines.push(h('p', {}, h('b', {}, 'Connected. '), !seatsOf(n).length && S.told.has(n) ? `Close and reopen ${p.label} so it notices, then ask it to wait on the hub.` : ''));
+    lines.push(h('p', {}, h('b', {}, 'Connected. '), `Sessions you open in ${p.label} can use the hub, and you can write to one by its name.${seatsOf(n).length ? '' : ' Close and reopen any that were open before you connected.'}`));
     row.append(h('button', {type: 'button', onclick: () => setUp('/api/setup', {agent: n, on: false})}, 'Disconnect'));
-  } else if (p.connected === 'off') lines.push(h('p', {}, `Connecting adds Lairiat to ${p.label}’s settings${n === 'claude' ? ', and has it check for requests as it starts and before it goes idle' : ''}. Disconnect takes it out again.`));
+  } else if (p.connected === 'off') lines.push(h('p', {}, `${S.agents.get(n)?.line ? 'Live replies don’t need this. It’s for sessions you open yourself. ' : ''}Connecting adds Lairiat to ${p.label}’s settings${n === 'claude' ? ', and has it check for requests as it starts and before it goes idle' : ''}. Disconnect takes it out again.`));
   if (!p.found && !p.installing) {
     lines.push(h('p', {}, h('b', {}, `The “${p.program}” program isn’t installed on this Windows account. `.replace('Windows account', S.setup.can_open ? 'Windows account' : 'account')),
-      p.connected === 'missing' ? '' : `Sessions you open in the ${p.label.split(' ')[0]} app can still connect. Lairiat needs the program only to wake it.`));
+      p.connected === 'missing' ? '' : `Sessions you open in the ${p.label.split(' ')[0]} app can still connect. Lairiat needs the program to answer you live.`));
     if (!missing(p)) row.append(h('button', {type: 'button', onclick: () => setUp('/api/install', {agent: n})}, 'Download and install'));
     lines.push(h('p', {}, source, h('code', {}, p.command)));
   }
@@ -278,13 +316,22 @@ function drawSetup() {
   if (!$('setup').hasAttribute('open') || !S.setup) return;
   const rows = Object.entries(S.setup.agents), ready = rows.every(([, p]) => p.found && p.connected === 'on');
   $('setup').replaceChildren(h('h2', {}, ready ? 'Your agents are set up' : 'Set up your agents'),
-    h('p', {}, ready ? 'Everything is installed and connected.' : 'Lairiat looked for each agent’s program on this computer. Nothing is installed or changed until you press its button.'),
+    h('p', {}, ready ? 'Every program is installed, and each agent answers live once it’s signed in.' : 'Lairiat looked for each agent’s program on this computer. Nothing is installed or changed until you press its button.'),
     ...rows.map(([n, p]) => h('section', {}, loop(n), h('div', {}, h('h3', {}, p.label), setupPart(n),
       !p.found && !p.skip && !p.installing ? h('button.quiet', {type: 'button', onclick: () => setUp('/api/skip', {agent: n})}, `Don’t ask about ${p.label} again`) : null))),
     h('div.row', {}, h('button', {type: 'button', onclick: closeSetup}, ready ? 'Done' : 'Close')));
 }
 function openSetup() { const d = $('setup'); if (!d.hasAttribute('open')) d.showModal ? d.showModal() : d.setAttribute('open', ''); drawSetup(); }
 function closeSetup() { const d = $('setup'); d.close ? d.close() : d.removeAttribute('open'); }
+const MODES = {claude: ['Fast: a light model', 'Full: Claude Code’s usual model'], gemini: ['Fast: low effort', 'Full: your usual Gemini settings'], grok: ['Fast: low effort', 'Full: Grok’s usual effort']};
+function liveRow(a, say) {
+  const box = h('input', {type: 'checkbox'}), set = async (b, el) => { say.textContent = ''; try { await api('POST', '/api/settings', b); } catch (e) { say.textContent = e.message; drawAgents(); } };
+  box.checked = a.line.on; box.addEventListener('change', () => set({live: {[a.name]: box.checked}}));
+  const mode = h('select', {'aria-label': `How ${a.label} answers`}, ['fast', 'full'].map((m, i) => h('option', {value: m}, (MODES[a.name] || ['Fast', 'Full'])[i])));
+  mode.value = a.line.mode; mode.addEventListener('change', () => set({mode: {[a.name]: mode.value}}));
+  return h('div.liverow', {}, h('label.switch', {}, box, h('i'), 'Live replies'), a.line.on ? mode : null);
+}
+const middle = xs => xs.sort((x, y) => x - y)[Math.floor(xs.length / 2)];
 async function drawAgents() {
   let all = [...S.asks.values()];
   try { all = (await api('GET', '/api/requests?all=1')).requests; } catch {}
@@ -292,16 +339,19 @@ async function drawAgents() {
   const cards = [...S.agents.values()].map(a => {
     const took = all.filter(x => x.agent === a.name && x.state === 'done').map(x => x.closed - x.created).sort((x, y) => x - y);
     const waiting = all.filter(x => x.agent === a.name && OPEN.includes(x.state));
+    const quick = [...S.msgs.values()].filter(m => m.sender === a.name && m.took).slice(-20).map(m => m.took);
     const paste = h('textarea', {rows: 4, 'aria-label': `Answer from ${a.label}`, placeholder: `Paste ${a.label}’s answer`});
     const say = h('p.bad', {role: 'alert'});
     const carry = h('div.carry', {hidden: true}, paste, h('div.row', {}, h('button.go', {type: 'button', onclick: async () => {
       try { await api('POST', '/api/messages', {as: a.name, to: [], body: paste.value, reply_to: waiting[0].seq, kind: 'result'}); drawAgents(); } catch (e) { say.textContent = e.message; }
     }}, waiting[0] ? `Post as the answer to “${short(waiting[0].body, 40)}”` : 'Post')), say);
     return h('div.crewcard', {}, loop(a.name, mood(a)), h('div', {}, h('h3', {}, a.label), h('p', {}, condition(a)),
-      h('p', {}, took.length ? ['Usually answers in ', h('b', {}, span(took[Math.floor(took.length / 2)])), `, from ${took.length} request${took.length > 1 ? 's' : ''}`] : 'No answers yet'),
-      h('p', {class: a.program && !a.found ? 'bad' : null}, a.program ? (a.found ? `Lairiat can start “${a.program}” on this computer.` : S.setup?.agents[a.name] ? '' : `“${a.program}” isn’t installed on this account, so Lairiat can’t wake it.`) : 'No program set, so it can’t be woken.'),
+      quick.length ? h('p', {}, 'First words usually in ', h('b', {}, secs(middle(quick.map(t => t.first)))), ', done in ', h('b', {}, secs(middle(quick.map(t => t.total)))), `. Lairiat’s own part: ${secs(middle(quick.map(t => t.hub)))}.`) : null,
+      a.line?.why && ['failed', 'signin'].includes(a.line.state) ? h('p.bad', {}, a.line.why) : null,
+      a.line ? null : h('p', {}, took.length ? ['Usually answers in ', h('b', {}, span(took[Math.floor(took.length / 2)])), `, from ${took.length} request${took.length > 1 ? 's' : ''}`] : 'No answers yet'),
+      a.line ? null : h('p', {class: a.program && !a.found ? 'bad' : null}, a.program ? (a.found ? `Lairiat can start “${a.program}” on this computer.` : S.setup?.agents[a.name] ? '' : `“${a.program}” isn’t installed on this account, so Lairiat can’t wake it.`) : 'No program set, so it can’t be woken.'),
       a.last_run ? h('p', {class: a.last_run.ok ? null : 'bad'}, a.last_run.ok ? `Last wake-up ${clock(a.last_run.at)}, ${a.last_run.seconds}s` : `Last wake-up failed: ${a.last_run.note}`) : null),
-      h('label.switch', {}, wakeBox(a, say), h('i'), 'Wake when asked'), setupPart(a.name),
+      a.line ? liveRow(a, say) : h('label.switch', {}, wakeBox(a, say), h('i'), 'Wake when asked'), a.line ? say : null, setupPart(a.name),
       seatsOf(a.name).length ? h('ul.seats', {}, seatsOf(a.name).map(s => h('li', {}, h('i', {class: s.live ? 'on' : null}), seatName(a, s, say), h('small', {}, s.where),
         h('button', {type: 'button', onclick: () => { show('talk'); pick(`${a.name}/${s.name}`); $('text').focus(); }}, 'Write to it')))) : null,
       waiting.length ? h('div.row', {}, h('button', {type: 'button', onclick: async e => { const b = e.target; try { copy((await api('GET', `/api/brief?agent=${a.name}`)).brief, b); } catch (x) { say.textContent = x.message; } }}, 'Copy its requests'),
@@ -310,7 +360,7 @@ async function drawAgents() {
   const ask = 'Notification' in window && Notification.permission === 'default' && h('div.row', {}, h('button', {type: 'button', onclick: async () => { await Notification.requestPermission(); drawAgents(); }}, 'Alert me on this computer when something needs me'));
   const win = S.setup?.at_sign_in, boot = h('input', {type: 'checkbox'});
   boot.checked = win === 'on'; boot.addEventListener('change', () => setUp('/api/setup', {agent: 'windows', on: boot.checked}));
-  $('agents').replaceChildren(h('h2', {}, 'Agents'), win && win !== 'missing' ? h('label.switch', {}, boot, h('i'), 'Start Lairiat when I sign in to Windows') : '', h('p.none', {}, 'Waking starts the agent’s own program once for each request, and uses that plan’s limits. It’s off until you turn it on.'), h('div', {}, cards), ask || '',
+  $('agents').replaceChildren(h('h2', {}, 'Agents'), win && win !== 'missing' ? h('label.switch', {}, boot, h('i'), 'Start Lairiat when I sign in to Windows') : '', h('p.none', {}, 'Live replies keep each agent’s own program open and signed in, so it answers right away. They use your plan’s limits, only when you ask something, and never an API key.'), h('div', {}, cards), ask || '',
     h('p.none', {}, 'An agent that only works with files can use ', h('code', {}, S.bridge), '.'));
 }
 function seatName(a, s, say) {
@@ -414,12 +464,14 @@ function settle() {      // several events in one instant cost one redraw
 function link(text, bad) { $('link').textContent = text; $('link').classList.toggle('bad', !!bad); }
 const HEAR = {
   message: m => { addMsg(m); settle(); },
-  ask: a => { const k = `${a.seq}:${a.agent}`, old = S.asks.get(k); S.asks.set(k, {...old, ...a}); redrawMsg(a.seq); settle();
+  ask: a => { const k = `${a.seq}:${a.agent}`, old = S.asks.get(k); S.asks.set(k, {...old, ...a}); redrawMsg(a.seq); drawWriting(); settle();
     if (a.agent === S.me && a.state === 'waiting' && !old) nudge(a); },
-  agent: a => { const x = S.agents.get(a.name); if (!x) return; const now = () => condition(x) + x.found + JSON.stringify((x.seats || []).map(s => [s.name, s.live])), was = now(); Object.assign(x, a); if (now() !== was || a.last_run) settle(); },
+  agent: a => { const x = S.agents.get(a.name); if (!x) return; const now = () => condition(x) + x.found + JSON.stringify([(x.seats || []).map(s => [s.name, s.live]), x.line]), was = now(); Object.assign(x, a); if (now() === was && !a.last_run) return; settle();
+    for (const q of S.asks.values()) if (q.agent === a.name && q.state === 'waiting') redrawMsg(q.seq); },
+  typing: t => { S.writing.set(`w${t.seq}-${t.agent}`, t.text); drawWriting(); },
   setup: async () => { await loadSetup(); drawSetup(); settle(); },
   memory: async () => { try { S.pages = (await api('GET', '/api/memory')).pages; } catch {} if (S.view === 'memory' && !S.edit) drawMemory(); },
-  setting: s => { if (s.k === 'paused') { S.paused = $('pause').checked = s.v; settle(); } },
+  setting: s => { if (s.k === 'paused') { S.paused = $('pause').checked = s.v; settle(); for (const q of S.asks.values()) if (q.state === 'waiting') redrawMsg(q.seq); } },
   reload: () => start(),
 };
 function nudge(a) {
@@ -433,6 +485,7 @@ async function start() {
   try { d = await api('GET', '/api/bootstrap'); } catch (e) { link(e.message, true); return void setTimeout(start, 2000); }
   S.agents = new Map(d.agents.map(a => [a.name, a])); S.msgs = new Map(d.messages.map(m => [m.seq, m]));
   S.asks = new Map(d.requests.map(a => [`${a.seq}:${a.agent}`, a])); S.pages = d.memory; S.me = d.me; S.label = d.operator_label; S.paused = $('pause').checked = d.paused; S.bridge = d.bridge;
+  S.writing = new Map((d.writing || []).map(t => [`w${t.seq}-${t.agent}`, t.text]));
   S.projects = [...new Set([...d.projects, ...d.messages.map(m => m.project)].filter(Boolean))];
   if (!S.ready) {
     try { S.to = new Set(JSON.parse(localStorage.getItem('lairiat-to') || '[]').filter(k => { const [n, seat] = k.split('/'); return S.agents.has(n) && (!seat || seatsOf(n).some(s => s.name === seat)); })); $('text').value = localStorage.getItem('lairiat-draft') || ''; } catch {}

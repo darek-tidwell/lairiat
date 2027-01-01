@@ -1,8 +1,10 @@
 # Connect an agent
 
+**You may not need this page.** Live replies work as soon as a program is installed and signed in. Connecting is for sessions you open yourself, so they can use the hub and you can write to one by name.
+
 **The short way:** press **Connect** under each agent on the screen. The same thing without the screen is `Connect agents.bat`, or `python v2 setup`. Settings files are copied to `<name>.lairiat-backup` first. **Disconnect**, or `python v2 setup --undo`, takes Lairiat's entries out again. `python v2 check` shows what is connected.
 
-**The Claude app without the `claude` program:** Code sessions you open in the desktop app read the same settings, so **Connect** works for them. Waking Claude when nothing is open needs the `claude` program.
+**The Claude app without the `claude` program:** Code sessions you open in the desktop app read the same settings, so **Connect** works for them. Live replies need the `claude` program.
 
 **Session names:** a session is named after its folder. To choose the name, set `LAIRIAT_SESSION` before starting the agent, rename it on the Agents page, or tell the agent to use its `hub_name` tool.
 
@@ -51,15 +53,31 @@ grok mcp add lairiat -- python C:\dev\lairiat\v2 mcp --agent grok
 
 Grok Build also loads the servers in Claude Code's list. Keep the name `lairiat`, so its own entry replaces Claude's. If Grok opens Claude's connection anyway, the hub refuses it.
 
-## Waking an agent that isn't open
+## Live replies
 
-On the Agents page, turn on "Wake when asked". The hub then starts `claude -p`, `agy` or `grok` once for each request, with your normal sign-in. The commands are in `lairiat/config.py`, and you can replace any of them in `config.json` in the data folder. As set, they can read files in their own work folder but not change anything:
+The hub opens one program for each agent and keeps it: `claude -p --input-format stream-json`, `agy --input-format stream-json` and `grok agent stdio`. The full commands are in `lairiat/live.py`. Your own servers, hooks and skills aren't loaded for Claude, because they slow every message. After 25 answers a fresh program takes over.
 
-- **Claude:** `--permission-mode dontAsk` refuses anything that would need a yes.
-- **Antigravity:** refuses what needs approval by default.
-- **Grok:** only `read_file`, `grep` and `list_dir`.
+What a live agent may do:
 
-To let an agent work in a project, set `"cwd"` for it. Think before you widen what it may do: a woken agent has nobody watching.
+- **Claude:** read files in its work folder, and use the hub. `--permission-mode dontAsk` refuses the rest.
+- **Antigravity:** change files in its own empty work folder. Anything that needs approval is refused. To let it ask other agents, add `mcp(lairiat/*)` to `permissions.allow` in its settings.
+- **Grok:** read files on this computer, and use the hub. The hub refuses everything else it asks for.
+
+To change an agent, put only what differs in `config.json` in the data folder, then restart the hub:
+
+```json
+{"agents": {"claude": {"live": {"fast": ["--model", "sonnet", "--effort", "low"], "full": ["--model", "opus"], "cwd": "C:/dev/site"}}}}
+```
+
+`cwd` lets it read that project. Think before you widen what it may do: nobody is watching a live agent.
+
+## An agent of your own
+
+Give it a program that the hub starts once for each request, then turn on "Wake when asked" on the Agents page. The program reads the request from standard input and prints one JSON object:
+
+```json
+{"agents": {"mine": {"label": "Mine", "wake": {"argv": ["my-agent", "--json"], "input": "stdin", "text_field": "result", "session_field": "session_id"}}}}
+```
 
 ## An agent that only has files
 

@@ -46,9 +46,10 @@ def check(a):
     cfg = Config()
     print(f"Lairiat {__version__}, Python {sys.version.split()[0]}\nSettings: {cfg.path}\nFile door: {cfg.bridge}\n")
     for n, v in cfg.agents.items():
-        w = v.get("wake") or {}
-        exe = (w.get("argv") or ["?"])[0]
-        print(f"{n:10} {exe:8} {'found at ' + which(exe) if which(exe) else 'not found':50} wake {'on' if w.get('enabled') else 'off'}")
+        w, live = v.get("wake") or {}, v.get("live") or {}
+        exe = {"claude": "claude", "agy": "agy", "grok": "grok"}.get(live.get("kind")) or (w.get("argv") or ["?"])[0]
+        how = f"live replies {'on, ' + live.get('mode', 'fast') if live.get('enabled') else 'off'}" if live else f"wake {'on' if w.get('enabled') else 'off'}"
+        print(f"{n:10} {exe:8} {'found at ' + which(exe) if which(exe) else 'not found':50} {how}")
     from . import setup
     print("\nSetup (python v2 setup):")
     for s in setup.steps():

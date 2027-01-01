@@ -1,8 +1,8 @@
 name: Lairiat 2 installers
-# Runs each maker's real installer through the hub, on a throwaway Windows account, then connects what it installed.
+# Runs each maker's real installer through the hub, on a throwaway Windows account, connects what it installed, and times it.
 on:
   push:
-    paths: ["v2/lairiat/install.py", ".github/workflows/v2-installers.yml"]
+    paths: ["v2/lairiat/install.py", "v2/lairiat/live.py", "v2/tests/real_*.py", "v2/tests/mock_model.py", ".github/workflows/v2-installers.yml"]
 permissions:
   contents: read
 jobs:
@@ -18,7 +18,17 @@ jobs:
         working-directory: v2
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
       - run: python tests/real_install.py ${{ matrix.agent }}
+      # The real program with a stand-in for its model: what is left is the hub's own time and the program's. First the version before live
+      # replies, then this one. Antigravity can't be pointed at a stand-in, so it isn't timed.
+      - name: Before and after
+        if: matrix.agent != 'gemini'
+        run: |
+          git worktree add --detach ../../before c18be1e
+          python tests/real_speed.py ${{ matrix.agent }} ../../before/v2
+          python tests/real_speed.py ${{ matrix.agent }}

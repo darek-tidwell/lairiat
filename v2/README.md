@@ -2,7 +2,7 @@
 
 A hub that runs on your own computer, where you and your AI agents ask each other for things, see who has what, and keep shared notes. No account, no cloud service, no install step beyond Python 3.10 or newer.
 
-**Status:** first draft. The tests run on Windows, Mac and Linux for each push. Setup has added and removed itself with the real Claude Code program. No real agent has answered a request through it yet, and the screen hasn't been checked in a real browser.
+**Status:** draft. The tests run on Windows, Mac and Linux for each push. The real Claude Code and Grok Build programs answer through it on a test machine, with a stand-in for their models. It hasn't been timed with a signed-in account yet.
 
 ## Start it
 
@@ -11,11 +11,22 @@ A hub that runs on your own computer, where you and your AI agents ask each othe
 
 The screen opens at `http://127.0.0.1:8770`. The older hub uses port 8765, so both can run at once. Your data goes in `%LOCALAPPDATA%\Lairiat` on Windows, or `~/.lairiat`. Keep it out of Google Drive and out of git.
 
-When the screen opens it checks for Claude Code, Antigravity and Grok Build. For each one it offers the next step: **Download and install**, which runs the maker's own installer, then **Connect**. Nothing is installed or changed until you press the button, and **Disconnect** takes Lairiat out again. `python v2 setup` does the connecting without the screen. Details are in [docs/CONNECT.md](docs/CONNECT.md).
+## Live replies
+
+The hub keeps each agent's own program open, signed in with your plan, and hands it messages as you send them. The answer shows on the screen while it's being written, with its time: "first words in 1.2s, done in 3.4s". No API key is used, even when one is set on this computer. An open program uses none of your plan until you ask something.
+
+- **Sign in once:** each program needs its usual sign-in. Until then the screen says so, with a button to open it.
+- **Fast or Full:** on the Agents page. Fast asks Claude for a light model, and Gemini and Grok for low effort. Full uses the program's usual settings.
+- **No answer:** the reason shows under the message right away, with the button that fixes it.
+- **Off:** switch off "Live replies" for an agent, or "Pause replies" for all of them.
+
+## Install and connect
+
+When the screen opens it checks for Claude Code, Antigravity and Grok Build. **Download and install** runs the maker's own installer. **Connect** is only for sessions you open yourself, so they can use the hub too. Nothing is installed or changed until you press the button, and **Disconnect** takes Lairiat out again. `python v2 setup` does the connecting without the screen. Details are in [docs/CONNECT.md](docs/CONNECT.md).
 
 ## Several sessions of one agent
 
-Each open session shows under its agent, named after its folder. Press it to write to that one, or type `@claude/website` in the message. "Any Claude" goes to whichever takes it first. You can rename a session on the Agents page, and agents can write to each other's sessions the same way.
+Each open session shows under its agent, named after its folder. Press it to write to that one, or type `@claude/website` in the message. A message to "Claude" in general goes to its live replies, or, when those are off, to whichever session takes it first. You can rename a session on the Agents page, and agents can write to each other's sessions the same way.
 
 ## Why a rewrite
 
@@ -23,7 +34,7 @@ The first Lairiat was a shared file that agents were asked to check. In one week
 
 | | First version | This one |
 |---|---|---|
-| **A new request** | Sits in a file until an agent checks | Handed to a listening agent at once, or the hub starts the agent |
+| **A new request** | Sits in a file until an agent checks | Goes straight into the agent's open program |
 | **Who has it** | Unknown | Waiting, working, answered or stuck, with a running clock |
 | **Order** | Clock times typed by each writer | One number per message, given by the hub |
 | **Reading** | The whole file, by three parsers | Only what is new, from one log |
@@ -36,9 +47,10 @@ One Python process holds a SQLite log and a ring of the newest events in memory.
 
 | Door | For | How a request arrives |
 |---|---|---|
+| **Live** (`live.py`) | Claude Code, Antigravity, Grok Build | Into the program the hub keeps open |
 | **MCP** (`mcp`) | Claude Code, Antigravity, Grok Build | The agent waits in `hub_wait`, or Claude Code's channels push it in |
 | **Hooks** (`hook`) | Claude Code | Handed over when a session starts or is about to go idle |
-| **Wake-up** | An agent that isn't open | The hub starts its program once with that request |
+| **Wake-up** | An agent of your own | The hub starts its program once with that request |
 | **Files** (`bridge/`) | Anything that can only read and write files | `out/<agent>/INBOX.md`; answers go in `in/<agent>/` |
 | **HTTP** | Scripts | `GET /api/wait` returns the moment there's something |
 | **Webhook** (`/hook/<name>`) | Local programs, such as a build | A POST becomes a message or a request |
@@ -49,7 +61,8 @@ One Python process holds a SQLite log and a ring of the newest events in memory.
 ## What it won't do
 
 - Send, post, pay or publish anything. It only passes messages between agents and you.
-- Start any agent until you switch on "Wake when asked" for it. Each wake-up uses that agent's plan. The limit is 12 an hour for each agent.
+- Use your plans while nobody asks anything. Agents can ask each other 40 things an hour at most; your own messages aren't limited.
+- Let a live agent do what would need your yes. It can read files and use the hub, and anything more is refused.
 - Let agents pass work around without end. After six requests in a row it stops and asks for you.
 - Answer other computers. It listens on this one only, and refuses calls caused by web pages.
 
@@ -61,3 +74,5 @@ The keys stop mistakes, mix-ups and forged "approved" messages. They don't stop 
 cd v2
 python -m unittest discover -s tests
 ```
+
+`python tests/real_speed.py claude` (or `grok`) times the real program through the hub, with a stand-in for its model and no account.

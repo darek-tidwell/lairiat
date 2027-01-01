@@ -12,6 +12,8 @@ from .client import Client, HubDown, HubError
 
 
 def main(agent, moment):
+    if os.environ.get("LAIRIAT_LIVE"):
+        return                                   # opened by the hub, which gives it its requests itself
     try:
         given = json.loads(sys.stdin.read().lstrip("\ufeff") or "{}")
     except ValueError:
